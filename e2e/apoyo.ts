@@ -21,7 +21,14 @@ export const SINTETICOS = {
   backend: 'https://script.google.com/macros/s/AKfycbSINTETICO0123456789abcd/exec',
 };
 
-export const CLAVES_PRESERVADAS = ['pate:prefs:v1', 'pate_salud_device_id', 'pate:prefs:migrado', 'pate:familia:v1'];
+export const CLAVES_PRESERVADAS = [
+  'pate:prefs:v1',
+  'pate_salud_device_id',
+  'pate:prefs:migrado',
+  'pate:familia:v1',
+  'pate:hojas:v1',
+  'pate:grupos:v2',
+];
 
 
 /**
@@ -55,9 +62,14 @@ export async function entrarEnModoDemo(page: Page) {
  * hacia Google sigue bloqueado y toda llamada falla, que es justo la condición
  * que produce cambios pendientes.
  */
-export async function entrarComoSesionRealSimulada(page: Page) {
-  await page.goto('/login');
-  await page.evaluate(() => {
+export async function entrarComoSesionRealSimulada(
+  page: Page,
+  opciones: { urlBackend?: string; preservarHoja?: boolean; conTicket?: boolean } = {},
+) {
+  // Usar una ruta estática sin JS para sembrar localStorage en el mismo origen
+  // sin competir con el efecto de montaje de AppContext en /login.
+  await page.goto('/manifest.json');
+  await page.evaluate((opts) => {
     const usuario = {
       id: 'user-e2e-real',
       googleId: 'e2e-google-id',
@@ -68,23 +80,30 @@ export async function entrarComoSesionRealSimulada(page: Page) {
       createdAt: new Date().toISOString(),
       loggedAt: new Date().toISOString(),
     };
+    if (!opts.preservarHoja) {
+      localStorage.setItem(
+        'pate:familia:v1',
+        opts.urlBackend ?? 'https://script.google.com/macros/s/AKfycbSINTETICO0123456789abcd/exec',
+      );
+    }
+    if (opts.conTicket) {
+      const b64 = (t: string) => btoa(t).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+      const ahora = Date.now();
+      const carga = {
+        v: 1,
+        h: 'huella-sintetica-de-pruebas-0123456789',
+        iat: ahora,
+        exp: ahora + 29 * 24 * 3600 * 1000,
+      };
+      localStorage.setItem(
+        'pate:sesion:v1',
+        JSON.stringify({ v: 1, t: 'pt1.' + b64(JSON.stringify(carga)) + '.firma' }),
+      );
+    }
     localStorage.setItem('pate_salud_active_user', JSON.stringify(usuario));
-    localStorage.setItem(
-      'pate-salud-state:e2e-google-id',
-      JSON.stringify({
-        schemaVersion: 1,
-        origen: 'REAL',
-        user: usuario,
-        members: [], healthProfiles: {}, appointments: [], checkups: [], vaccines: [],
-        exams: [], examResults: {}, documents: [], history: [], reminders: [], tasks: [],
-        medicalOrders: [], medicationPrescriptions: [], medicationDoseReminders: [],
-        appointmentCandidates: [], emailSources: [],
-        driveSyncEnabled: true, calendarSyncEnabled: true,
-      }),
-    );
-  });
+  }, opciones);
   await page.goto('/dashboard');
-  await expect(page.getByRole('button', { name: 'Cerrar Sesión' })).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByRole('button', { name: 'Cerrar Sesión', exact: true }).first()).toBeVisible({ timeout: 30_000 });
 }
 
 /** Siembra claves sintéticas, incluidas las que deben sobrevivir y las ajenas. */
@@ -133,7 +152,13 @@ export async function generarCambiosPendientes(page: Page) {
   // Bloque H · el lote se escribe en la cola duradera antes de salir a la red;
   // sin hoja o sin credencial se queda ahí. Se espera a verlo en el disco.
   await expect
-    .poll(() => page.evaluate(() => localStorage.getItem('pate:cola:v1')), { timeout: 15_000 })
+    .poll(
+      () =>
+        page.evaluate(
+          () => localStorage.getItem('pate:cola:v3') ?? localStorage.getItem('pate:cola:v1'),
+        ),
+      { timeout: 15_000 },
+    )
     .not.toBeNull();
 }
 

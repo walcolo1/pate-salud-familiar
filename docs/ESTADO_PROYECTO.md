@@ -4,24 +4,21 @@
 paso está en [TABLERO.md](TABLERO.md); esto es dónde estamos, qué sostiene lo
 hecho y qué falta.*
 
-Última actualización: **12 de octubre de 2026**, al cerrar el **Bloque J** (v1.0.0).
+Última actualización: **Noviembre 2026**, al cerrar el **Plan Maestro de Compartición Soberana Multi-Titular (Fases 0–6 · Contrato `e8`)**.
 
 ---
 
 ## Dónde estamos
 
-| Bloque | Contenido | Estado |
+| Bloque / Fase | Contenido | Estado |
 |---|---|---|
-| **A** | Saneamiento y seguridad de base | cerrado |
-| **B** | OAuth y retirada de Gmail | cerrado |
-| **C** | Accesibilidad y UX | cerrado · queda la validación manual §6.12 |
-| **D** | Mascotas y veterinario | **cerrado** |
-| **E** | Backend de Apps Script por titular | **cerrado** · E0 a E9 validados · **E10/E10-bis** llevan el esquema a v3 |
-| **J** | Cierre para entrega · v1.0.0 | **hecho** · pestaña `TAREAS` (esquema v5), sin `alert()`, axe en `/login` y edición, manual reescrito, notas de versión y guía de despliegue · ver `J-ENTREGA.md` |
-| **I** | Deuda técnica y blindaje multicuenta | **cerrado y validado en vivo** · cola v2 con huella `SHA-256(sal‖sub)`, 15 estructuras, migración al leer · queda sin ver en vivo el aislamiento con dos cuentas reales · ver `I-DEUDA-MULTICUENTA.md` |
-| **H** | Endurecimiento: cola duradera, limpieza e identidad | **cerrado y validado en vivo** · cola en disco, sin `sincronizacionManual`, la sesión sin credencial avisa · ver `H-ENDURECIMIENTO.md` |
-| **G** | Corte seco de Firebase | **cerrado** · validado en vivo; G5 hecho: proyecto de Firebase borrado, variables retiradas, consentimiento sin `spreadsheets` ni `drive.appdata` |
-| H (antiguo) | Eliminar el autoguardado global de PHI | **absorbido por G** · hacer G bien lo obliga |
+| **A – J** | Saneamiento, OAuth base, Accesibilidad WCAG 2.1 AA, Mascotas, Backend GAS v6, Corte de Firebase, Cola duradera y entrega v1.0.0 | **cerrados** |
+| **Fases 0–1** | Blindaje de seguridad (`sanitizarCeldaHoja` OWASP, `leerExpediente` con `miAcceso` + `familia`, revalidación de tickets y consolidado único `Pate.gs` contrato `e8`) | **cerrado** |
+| **Fase 2** | Proxy soberano de Documentos (Drive v3, tope 10 MB, *magic bytes*, anti-IDOR, visor PDF en `<canvas>`) y Calendario en GAS; retirada de scopes OAuth de datos en el navegador (`connect-src` reducido a 4 orígenes) | **cerrado** |
+| **Fase 3** | Registro multi-familia `pate:grupos:v2`, partición multicuenta (`pate:sesion:v2`, `pate:cola:v3`, `pate:cache:v2:*`), selector de familia en `Navbar` con destrucción instantánea en RAM, retiro de `URL_BACKEND_OFICIAL` | **cerrado** |
+| **Fase 4** | `/invitacion` en 1 clic sin doble login, recuperación multidispositivo (`INVITACION_YA_USADA` y `?hoja=`), `PanelAccesosFamiliares` con WhatsApp sin PHI y correo sin `noReply`, roles reales en UI (`LECTOR` solo lectura) | **cerrado** |
+| **Fase 5** | Onboarding guiado Errata E-1 y `ANYONE_ANONYMOUS`, compatibilidad retroactiva `e7`/`e8` con aviso amable, `tareaDiaria` idempotente (respaldo semanal 8 copias sin secretos + limpieza `Temporal`), WCAG 2.1 AA | **cerrado** |
+| **Fase 6** | Auto-detección de hojas `e7` ya registradas, endurecimiento de `lint-baseline.json`, batería E2E + `axe-core` de aislamiento multi-familia y guía operativa canónica [`../DESPLIEGUE_MANUAL.md`](../DESPLIEGUE_MANUAL.md) | **cerrado** |
 
 El Bloque D cierra con cuatro pasos y una fase de convención:
 
@@ -159,22 +156,12 @@ pantalla de permisos y las cinco comprobaciones de E7, que necesitan la ruta
 
 ---
 
-## Siguiente paso
+## Siguiente paso operativo (fuera del código)
 
-**Validado en vivo (evidencia real, cuenta personal del titular):** el alta de
-un familiar entra en una sola fila; la baja lógica se consolida con una fila
-nueva (`borrado_en`); la hoja sobrevive al cierre de sesión; al entrar y tras
-un F5 el expediente se carga solo, con «Trayendo el expediente…» mientras
-tanto; Ajustes no tiene botones de sincronización manual. Con esto se cierra la
-migración de frontend y backend del Bloque G.
+La PWA solicita **únicamente** los scopes básicos de identidad (`openid`, `email`, `profile`), sin permisos de Drive ni Calendar en el navegador y sin verificación CASA. Todo el almacenamiento soberano (Sheets, Drive y Calendar) corre en el `Pate.gs` de cada titular.
 
-**G5, hecho por el titular:** proyecto de Firebase borrado desde su consola,
-variables `NEXT_PUBLIC_FIREBASE_*` retiradas de `.env.local` y de Vercel, y la
-pantalla de consentimiento sin `spreadsheets` ni `drive.appdata`. El código
-dejó de pedir `drive.appdata` a la vez, para no pedir un ámbito que la
-pantalla ya no declara. La aplicación entra, opera y escribe contra el Web App
-sin ninguna pieza de la infraestructura anterior.
-
-Los ámbitos que pide la web quedan en `profile`, `email`, `drive.file` (no
-sensible) y `calendar.events`. Todo funciona con cuentas @gmail.com
-personales: ningún paso exige Google Workspace.
+Para llevar esta versión a producción, sigue los 4 pasos manuales documentados en [`../DESPLIEGUE_MANUAL.md`](../DESPLIEGUE_MANUAL.md):
+1. Pasar GCP OAuth a **`In production`** (`External`, solo `openid email profile`).
+2. Actualizar la Plantilla Maestra (`/copy`) con `apps-script/dist/Pate.gs` + `appsscript.json` (`Drive` v3 y `Calendar` v3, virgen).
+3. Desplegar en Vercel con `NEXT_PUBLIC_GOOGLE_CLIENT_ID`, `NEXT_PUBLIC_PLANTILLA_URL` y `NEXT_PUBLIC_WEBAPP_URL=off`.
+4. Ejecutar el protocolo de validación en vivo de 10 minutos con 2 cuentas `@gmail.com` reales (una fuera de *Test Users*).

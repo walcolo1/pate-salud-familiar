@@ -34,7 +34,7 @@ const bloodTypeMap: Record<BloodType, string> = {
 
 export default function MembersPage() {
   const router = useRouter();
-  const { user, members, documents, isLoading, pets } = useApp();
+  const { user, members, documents, isLoading, pets, capacidades } = useApp();
   const mascotasActivas = (pets ?? []).filter((p) => p.activo && !p.deletedAt).length;
   const [search, setSearch] = useState('');
   const [memberFilter, setMemberFilter] = useState<'ACTIVE' | 'INACTIVE' | 'ALL'>('ACTIVE');
@@ -84,7 +84,7 @@ export default function MembersPage() {
   });
 
   return (
-    <div className="flex flex-col gap-6 select-none pb-12">
+    <div className="flex flex-col gap-6 pb-12">
       
       {/* Header section */}
       <section className="flex justify-between items-center">
@@ -92,13 +92,15 @@ export default function MembersPage() {
           <h2 className="text-2xl font-black text-slate-800 leading-tight">Mi Familia</h2>
           <p className="text-xs font-semibold text-slate-500">Gestiona los expedientes de tu hogar.</p>
         </div>
-        <Link
-          href="/members/new"
-          className="flex items-center gap-2 bg-teal-700 hover:bg-teal-800 active:bg-teal-900 text-white font-extrabold text-xs px-4.5 py-3 rounded-2xl shadow-md shadow-teal-600/10 active:translate-y-0.5 transition-all duration-200"
-        >
-          <Plus className="h-4 w-4" />
-          <span>Agregar</span>
-        </Link>
+        {capacidades.puedeGestionarMiembros && (
+          <Link
+            href="/members/new"
+            className="flex items-center gap-2 bg-teal-700 hover:bg-teal-800 active:bg-teal-900 text-white font-extrabold text-xs px-4.5 py-3 rounded-2xl shadow-md shadow-teal-600/10 active:translate-y-0.5 transition-all duration-200"
+          >
+            <Plus className="h-4 w-4" />
+            <span>Agregar</span>
+          </Link>
+        )}
       </section>
 
       {/* Las mascotas también son de la familia: acceso directo */}
@@ -166,7 +168,7 @@ export default function MembersPage() {
               icono={User}
               titulo="No se encontraron familiares"
               descripcion="Prueba con otro nombre, o agrega a alguien nuevo."
-              accion={{ tipo: 'enlace', etiqueta: 'Agregar familiar', href: '/members/new' }}
+              accion={capacidades.puedeGestionarMiembros ? { tipo: 'enlace', etiqueta: 'Agregar familiar', href: '/members/new' } : undefined}
             />
           </div>
         ) : (
@@ -202,28 +204,28 @@ export default function MembersPage() {
                 {/* Info */}
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center gap-2 mb-0.5">
-                    <h4 className="text-sm font-extrabold text-slate-800 truncate leading-none">{member.fullName}</h4>
+                    <h4 className="text-sm font-extrabold text-slate-900 truncate leading-none">{member.fullName}</h4>
                     {(member.status || 'ACTIVE') === 'INACTIVE' && (
-                      <span className="text-[8px] font-extrabold bg-slate-100 text-slate-500 px-1.5 py-0.5 rounded border border-slate-200 uppercase leading-none">
+                      <span className="text-xs font-extrabold bg-slate-100 text-slate-700 px-2 py-0.5 rounded border border-slate-200 uppercase leading-none">
                         Inactivo
                       </span>
                     )}
                   </div>
-                  <p className="text-xs text-slate-500 font-bold mb-1.5">
+                  <p className="text-xs text-slate-600 font-bold mb-1.5">
                     {relationshipMap[member.relationship]}{edad ? ` · ${edad}` : ''}
                   </p>
                   <div className="flex flex-wrap items-center gap-1.5">
                     {member.bloodType && member.bloodType !== 'UNKNOWN' && (
-                      <span className="text-[9px] font-extrabold bg-teal-50 text-teal-700 px-2 py-0.5 rounded-full border border-teal-600/10 uppercase leading-none">
+                      <span className="text-xs font-extrabold bg-teal-50 text-teal-800 px-2.5 py-0.5 rounded-full border border-teal-600/20 uppercase leading-none">
                         RH {bloodTypeMap[member.bloodType]}
                       </span>
                     )}
                     {member.documentType && member.documentNumber && (
-                      <span className="text-[9px] font-extrabold bg-blue-50 text-blue-600 px-2 py-0.5 rounded-full border border-blue-600/10 uppercase leading-none">
+                      <span className="text-xs font-extrabold bg-blue-50 text-blue-800 px-2.5 py-0.5 rounded-full border border-blue-600/20 uppercase leading-none">
                         {formatDocument(member.documentType, member.documentNumber)}
                       </span>
                     )}
-                    <span className="text-[9px] font-extrabold bg-slate-50 text-slate-500 px-2 py-0.5 rounded-full border border-slate-200 uppercase leading-none">
+                    <span className="text-xs font-extrabold bg-slate-50 text-slate-700 px-2.5 py-0.5 rounded-full border border-slate-200 uppercase leading-none">
                       {formatDocumentCount(getMemberDocCount(member.id))}
                     </span>
                   </div>

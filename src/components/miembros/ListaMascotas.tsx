@@ -25,20 +25,23 @@ export interface ListaMascotasProps {
   vacunas: VaccineEntry[];
   /** Si viene, cada tarjeta dice a cargo de quién está. */
   responsableDe?: (memberId: string) => string | null;
+  /** Cuando es `false` (p. ej. rol `LECTOR`), se ocultan todas las acciones de edición. */
+  puedeEditar?: boolean;
   onNueva: () => void;
   onEditar: (mascota: Pet) => void;
   onCambiarEstado: (mascota: Pet) => void;
 }
 
 const CLASE_ACCION =
-  'px-3.5 h-8.5 text-[10px] font-extrabold text-teal-700 bg-teal-50 border border-teal-100 hover:bg-teal-100 rounded-xl transition-colors flex items-center gap-1';
+  'px-3.5 h-9 text-xs font-extrabold text-teal-800 bg-teal-50 border border-teal-200 hover:bg-teal-100 rounded-xl transition-colors flex items-center gap-1';
 const CLASE_SECUNDARIA =
-  'px-3.5 h-8.5 text-[10px] font-extrabold text-slate-700 bg-slate-100 border border-slate-200 hover:bg-slate-200 rounded-xl transition-colors flex items-center gap-1';
+  'px-3.5 h-9 text-xs font-extrabold text-slate-700 bg-slate-100 border border-slate-200 hover:bg-slate-200 rounded-xl transition-colors flex items-center gap-1';
 
 export default function ListaMascotas({
   mascotas,
   vacunas,
   responsableDe,
+  puedeEditar = true,
   onNueva,
   onEditar,
   onCambiarEstado,
@@ -50,7 +53,7 @@ export default function ListaMascotas({
           icono={PawPrint}
           titulo="Sin mascotas registradas"
           descripcion="Registra a la primera para llevar su peso, sus vacunas y su historial veterinario en el mismo sitio que el resto de la familia."
-          accion={{ tipo: 'boton', etiqueta: 'Registrar mascota', onClick: onNueva }}
+          accion={puedeEditar ? { tipo: 'boton', etiqueta: 'Registrar mascota', onClick: onNueva } : undefined}
         />
       ) : (
         mascotas.map((mascota) => {
@@ -77,18 +80,18 @@ export default function ListaMascotas({
 
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2 flex-wrap">
-                    <h3 className="text-xs font-extrabold text-slate-800 truncate">{mascota.nombre}</h3>
-                    <span className="text-[9px] font-extrabold uppercase px-2 py-0.5 rounded-full bg-slate-50 text-slate-600 border border-slate-200">
+                    <h3 className="text-sm font-extrabold text-slate-900 truncate">{mascota.nombre}</h3>
+                    <span className="text-xs font-extrabold uppercase px-2 py-0.5 rounded-full bg-slate-50 text-slate-700 border border-slate-200">
                       {NOMBRE_ESPECIE[mascota.especie]}
                     </span>
                     {!mascota.activo && (
-                      <span className="text-[9px] font-extrabold uppercase px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200">
+                      <span className="text-xs font-extrabold uppercase px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 border border-slate-200">
                         Inactiva
                       </span>
                     )}
                   </div>
 
-                  <p className="text-[10px] font-bold text-slate-600 mt-1 leading-relaxed">
+                  <p className="text-xs font-bold text-slate-700 mt-1 leading-relaxed">
                     {[
                       mascota.raza,
                       NOMBRE_SEXO[mascota.sexo],
@@ -100,7 +103,7 @@ export default function ListaMascotas({
                   </p>
 
                   {responsable && (
-                    <p className="text-[10px] font-semibold text-slate-500 mt-1">A cargo de {responsable}</p>
+                    <p className="text-xs font-semibold text-slate-600 mt-1">A cargo de {responsable}</p>
                   )}
 
                   {mascota.fotoUrl && (
@@ -108,7 +111,7 @@ export default function ListaMascotas({
                     <img src={mascota.fotoUrl} alt={`Foto de ${mascota.nombre}`} className="mt-2 h-16 w-16 rounded-2xl object-cover border border-slate-200" />
                   )}
                   {mascota.notas && (
-                    <p className="text-[10px] text-slate-600 mt-1.5 leading-relaxed">{mascota.notas}</p>
+                    <p className="text-xs text-slate-700 mt-1.5 leading-relaxed">{mascota.notas}</p>
                   )}
                 </div>
               </div>
@@ -118,7 +121,7 @@ export default function ListaMascotas({
                 <Link
                   href={`/mascotas/${mascota.id}`}
                   aria-label={`Abrir el centro de control de ${mascota.nombre}`}
-                  className="px-3.5 h-8.5 text-[10px] font-extrabold text-white bg-teal-700 hover:bg-teal-800 rounded-xl transition-colors flex items-center gap-1"
+                  className="px-3.5 h-9 text-xs font-extrabold text-white bg-teal-700 hover:bg-teal-800 rounded-xl transition-colors flex items-center gap-1"
                 >
                   <LayoutGrid aria-hidden="true" className="h-3.5 w-3.5" />
                   Centro de control
@@ -139,7 +142,7 @@ export default function ListaMascotas({
                   <Syringe aria-hidden="true" className="h-3.5 w-3.5" />
                   Vacunas
                   {pendientes > 0 && (
-                    <span className="ml-0.5 px-1.5 rounded-full bg-rose-100 text-rose-700 border border-rose-200">
+                    <span className="ml-0.5 px-1.5 rounded-full bg-rose-100 text-rose-800 border border-rose-200">
                       {pendientes}
                     </span>
                   )}
@@ -152,14 +155,18 @@ export default function ListaMascotas({
                   <Stethoscope aria-hidden="true" className="h-3.5 w-3.5" />
                   Historial
                 </Link>
-                <button type="button" onClick={() => onEditar(mascota)} className={CLASE_SECUNDARIA}>
-                  <Pencil aria-hidden="true" className="h-3.5 w-3.5" />
-                  Editar
-                </button>
-                <button type="button" onClick={() => onCambiarEstado(mascota)} className={CLASE_SECUNDARIA}>
-                  <Power aria-hidden="true" className="h-3.5 w-3.5" />
-                  {mascota.activo ? 'Marcar inactiva' : 'Reactivar'}
-                </button>
+                {puedeEditar && (
+                  <>
+                    <button type="button" onClick={() => onEditar(mascota)} className={CLASE_SECUNDARIA}>
+                      <Pencil aria-hidden="true" className="h-3.5 w-3.5" />
+                      Editar
+                    </button>
+                    <button type="button" onClick={() => onCambiarEstado(mascota)} className={CLASE_SECUNDARIA}>
+                      <Power aria-hidden="true" className="h-3.5 w-3.5" />
+                      {mascota.activo ? 'Marcar inactiva' : 'Reactivar'}
+                    </button>
+                  </>
+                )}
               </div>
             </article>
           );

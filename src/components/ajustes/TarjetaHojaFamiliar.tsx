@@ -1,66 +1,95 @@
 'use client';
 
 /**
- * La hoja de la familia, registrada desde la aplicación (G4b)
+ * Gestión de expedientes familiares conectados (`pate:grupos:v2`) — Fase 3
  * ════════════════════════════════════════════════════════════════════════════
  *
- * El titular pega aquí la URL de su despliegue de Apps Script. Se comprueba con
- * `ping` —que no pide identidad— y solo se guarda si contesta como Paté y con
- * el código de hoy.
- *
- * Faltaba entero, y por eso la validación en vivo de G4b no dejó ni una fila en
- * la hoja: el navegador del titular no sabía adónde escribir.
+ * Permite consultar los grupos familiares registrados para la cuenta activa en
+ * este navegador, alternar entre ellos, conectar un nuevo expediente (sin pisar
+ * los anteriores) y copiar el enlace permanente de reconexión (`?hoja=…`) para
+ * abrir el expediente en otro teléfono o computador donde ya se figure como
+ * usuario activo en `ACCESO`.
  */
 
 import React, { useEffect, useId, useState } from 'react';
 import { sesionBackend, sesionDeLaAplicacion } from '@/lib/identidad';
-import { CheckCircle2, Copy, ExternalLink, Link2, Loader2, Pencil } from 'lucide-react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Copy,
+  ExternalLink,
+  Link2,
+  Loader2,
+  Plus,
+  Smartphone,
+  Trash2,
+} from 'lucide-react';
 import { useAviso } from '@/context/Avisos';
-import { enlaceDeHoja } from '@/lib/invitacionEntrante';
+import { enlaceReconexionDispositivo, hojaDelEnlace } from '@/lib/invitacionEntrante';
 import { useApp } from '@/context/AppContext';
 import { MENSAJES_REGISTRO } from '@/lib/registroBackend';
 import { abrirHojaEnPestana } from '@/lib/abrirHoja';
 
+function extraerUrlBackendDeEntrada(entrada: string): string {
+  const limpio = entrada.trim();
+  if (!limpio) return '';
+  try {
+    if (limpio.includes('?hoja=') || limpio.includes('&hoja=')) {
+      const u = new URL(limpio);
+      const extraida = hojaDelEnlace(u.search);
+      if (extraida) return extraida;
+    }
+  } catch {
+    /* si no es URL completa, se prueba como /exec directa */
+  }
+  return limpio;
+}
+
 export default function TarjetaHojaFamiliar() {
-  const { hojaRegistrada, registrarHojaFamiliar, urlDeLaHojaFamiliar, pendingSyncCount, sinAcceso } = useApp();
+  const {
+    hojaRegistrada,
+    registrarHojaFamiliar,
+    gruposFamiliares,
+    grupoActivo,
+    cambiarFamiliaActiva,
+    retirarGrupoFamiliar,
+    urlDeLaHojaFamiliar,
+    pendingSyncCount,
+    sinAcceso,
+    capacidades,
+  } = useApp();
   const idCampo = useId();
+  const idAlias = useId();
   const idAyuda = useId();
 
   const [url, setUrl] = useState('');
+  const [alias, setAlias] = useState('');
   const [ocupado, setOcupado] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [hecho, setHecho] = useState(false);
   const [abriendo, setAbriendo] = useState(false);
   const [errorAbrir, setErrorAbrir] = useState<string | null>(null);
-  // Con la hoja ya registrada, cambiar la dirección es algo excepcional: el
-  // formulario se pliega detrás de un botón secundario para que la tarjeta
-  // diga lo único que importa a diario —está registrada— y deje abrirla.
-  const [cambiando, setCambiando] = useState(false);
-  // Bloque M2 · si la hoja con la que habla este navegador no tiene a esta
-  // cuenta, no se dice «Registrada»: se dice la verdad y se abre el campo.
-  const conectada = hojaRegistrada && !sinAcceso;
-  const formularioVisible = !conectada || cambiando || error !== null;
+  const [agregandoOtro, setAgregandoOtro] = useState(false);
 
-  // Cierre de G4 · la hoja del Web App, no la operacional de antes. La
-  // dirección se pide al pulsar y no se guarda; la pestaña se abre antes de
-  // pedirla para que el navegador no la trate como ventana emergente.
-  // Un «la sesión caducó» de antes no sigue en pantalla cuando ya hay
-  // credencial: se borra en cuanto llega una.
+  const conectada = hojaRegistrada && !sinAcceso;
+  const formularioVisible = !conectada || agregandoOtro || error !== null;
+
   useEffect(() => sesionDeLaAplicacion.alRecibir(() => setErrorAbrir(null)), []);
 
   const avisar = useAviso();
 
-  // Enlace directo a esta hoja, para un navegador que deba hablar con ella y
-  // no con la de por defecto (otra familia, otra cuenta).
-  const copiarEnlace = async () => {
-    const url = sesionBackend().url();
-    if (!url) return;
-    const enlace = enlaceDeHoja(window.location.origin, url);
+  const copiarEnlaceReconexion = async () => {
+    const urlActual = sesionBackend().url();
+    if (!urlActual) return;
+    const enlace = enlaceReconexionDispositivo(window.location.origin, urlActual);
+    if (!enlace) return;
     try {
       await navigator.clipboard.writeText(enlace);
-      avisar('Enlace copiado. Ábrelo en el otro dispositivo y entra con tu cuenta de Google.');
+      avisar(
+        'Enlace copiado. Ábrelo en tu otro teléfono o computador e inicia sesión con tu misma cuenta de Google.',
+      );
     } catch {
-      avisar(`No se pudo copiar. Este es el enlace: ${enlace}`);
+      avisar(`No se pudo copiar automáticamente. Este es el enlace: ${enlace}`);
     }
   };
 
@@ -80,11 +109,13 @@ export default function TarjetaHojaFamiliar() {
     setError(null);
     setHecho(false);
     try {
-      const resultado = await registrarHojaFamiliar(url);
+      const urlObjetivo = extraerUrlBackendDeEntrada(url);
+      const resultado = await registrarHojaFamiliar(urlObjetivo, alias.trim() || undefined);
       if (resultado.ok) {
         setHecho(true);
         setUrl('');
-        setCambiando(false);
+        setAlias('');
+        setAgregandoOtro(false);
       } else {
         setError(MENSAJES_REGISTRO[resultado.motivo]);
       }
@@ -104,78 +135,183 @@ export default function TarjetaHojaFamiliar() {
           <Link2 className="h-5 w-5" aria-hidden="true" />
         </span>
         <div className="flex-1">
-          <h3 id={`${idCampo}-titulo`} className="text-base font-extrabold text-slate-800">
-            Hoja de la familia
+          <h3 id={`${idCampo}-titulo`} className="text-base font-extrabold text-slate-900">
+            Expedientes familiares conectados
           </h3>
-          <p className="text-xs text-slate-500 font-semibold mt-0.5">
+          <p className="text-sm text-slate-600 font-semibold mt-0.5 leading-relaxed">
             {sinAcceso
-              ? 'Tu cuenta no figura en la hoja con la que habla este navegador. Pega aquí la dirección de la tuya (Paté ▸ Conectar con la aplicación, en tu hoja).'
+              ? 'Tu cuenta no figura como activa en el expediente seleccionado. Conecta otro expediente o pide una invitación vigente.'
               : hojaRegistrada
-                ? 'Este navegador escribe en la hoja de tu familia.'
-                : 'Este navegador todavía no sabe dónde está la hoja de tu familia.'}
+                ? `Conectado actualmente a «${grupoActivo?.aliasFamilia ?? 'Mi familia'}».`
+                : 'Este navegador todavía no tiene ningún expediente familiar conectado para tu cuenta.'}
           </p>
         </div>
         {sinAcceso && (
-          <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-extrabold text-amber-800 border border-amber-200">
+          <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2.5 py-1 text-xs font-extrabold text-amber-900 border border-amber-200">
             Sin acceso
           </span>
         )}
         {conectada && (
-          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-extrabold text-emerald-700 border border-emerald-100">
-            <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
-            Registrada
+          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-extrabold text-emerald-800 border border-emerald-200">
+            <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+            Conectada
           </span>
         )}
       </div>
 
-      {conectada && (
-        <div className="flex flex-col gap-2">
-          <div className="flex flex-col sm:flex-row gap-2">
-            <button
-              type="button"
-              onClick={abrirHoja}
-              disabled={abriendo}
-              className="inline-flex h-11 items-center justify-center gap-2 rounded-2xl border border-slate-200 bg-white px-4 text-sm font-extrabold text-slate-800 hover:border-teal-600 hover:text-teal-800 disabled:opacity-60"
+      {/* Fase 5 · Aviso amable no bloqueante para hojas con versión compatible anterior */}
+      {conectada && grupoActivo?.requiereActualizacion && (
+        <div
+          role="note"
+          aria-label="Actualización recomendada del script de tu hoja familiar"
+          className="rounded-2xl border border-amber-300 bg-amber-50 p-4 text-amber-950 flex flex-col gap-2"
+        >
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="h-5 w-5 shrink-0 text-amber-700 mt-0.5" aria-hidden="true" />
+            <div className="flex-1">
+              <p className="text-sm font-extrabold">
+                Hay una mejora disponible para tu hoja familiar (versión compatible{' '}
+                {grupoActivo.versionBackend ?? 'anterior'})
+              </p>
+              <p className="mt-1 text-xs font-semibold leading-relaxed text-amber-900">
+                Tu expediente sigue funcionando con normalidad. Cuando tengas 2 minutos, actualiza{' '}
+                <code>Pate.gs</code> para activar respaldos semanales automáticos y enlaces rápidos por WhatsApp —{' '}
+                <strong>no pierdes datos ni cambia tu dirección /exec</strong>:
+              </p>
+            </div>
+          </div>
+          <ol className="list-decimal pl-6 text-xs font-bold leading-relaxed text-amber-950 flex flex-col gap-1">
+            <li>
+              Abre tu hoja y entra al menú <strong>Extensiones ▸ Apps Script</strong>.
+            </li>
+            <li>
+              Pega el código actualizado de <code>Pate.gs</code> y pulsa <strong>Guardar</strong>.
+            </li>
+            <li>
+              Pulsa <strong>Implementar ▸ Administrar implementaciones ▸ Editar (✏️) ▸ Versión: Nueva versión ▸ Implementar</strong>.
+            </li>
+          </ol>
+        </div>
+      )}
+
+      {/* Lista de grupos registrados en este navegador para la cuenta activa */}
+      {gruposFamiliares.length > 0 && (
+        <ul className="flex flex-col gap-2" aria-label="Expedientes registrados en este navegador">
+          {gruposFamiliares.map((g) => (
+            <li
+              key={g.idGrupo}
+              className={`flex flex-wrap items-center justify-between gap-2 rounded-2xl border p-3.5 text-sm ${
+                g.activo
+                  ? 'border-teal-200 bg-teal-50/50 text-slate-900'
+                  : 'border-slate-200 bg-slate-50 text-slate-800'
+              }`}
             >
-              {abriendo ? (
-                <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-              ) : (
-                <ExternalLink className="h-4 w-4" aria-hidden="true" />
-              )}
-              Abrir la hoja
-              <span className="sr-only"> (se abre en otra pestaña)</span>
-            </button>
+              <div className="flex items-center gap-2 min-w-0 flex-wrap">
+                <span className="font-extrabold truncate">{g.aliasFamilia}</span>
+                {g.activo && (
+                  <span className="rounded-full bg-teal-700 px-2.5 py-0.5 text-xs font-extrabold text-white">
+                    Activo
+                  </span>
+                )}
+                {g.estado === 'REVOCADO' && (
+                  <span className="rounded-full bg-rose-100 px-2.5 py-0.5 text-xs font-extrabold text-rose-900">
+                    Acceso retirado
+                  </span>
+                )}
+                {g.estado === 'SIN_ACCESO' && (
+                  <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-extrabold text-amber-900">
+                    Sin acceso
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-1.5">
+                {!g.activo && (
+                  <button
+                    type="button"
+                    onClick={() => void cambiarFamiliaActiva(g.idGrupo)}
+                    className="rounded-xl border border-teal-200 bg-white px-3.5 py-2 text-xs font-extrabold text-teal-800 hover:bg-teal-50"
+                  >
+                    Abrir este expediente
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => retirarGrupoFamiliar(g.idGrupo)}
+                  aria-label={`Quitar ${g.aliasFamilia} de este navegador`}
+                  title="Quitar de este navegador"
+                  className="rounded-xl p-2 text-slate-600 hover:bg-rose-50 hover:text-rose-700"
+                >
+                  <Trash2 className="h-4 w-4" aria-hidden="true" />
+                </button>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {conectada && (
+        <div className="flex flex-col gap-3">
+          {/* Conectar otro de mis dispositivos */}
+          <div className="rounded-2xl border border-slate-200 bg-slate-50/80 p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <Smartphone className="h-4 w-4 text-teal-700 shrink-0 mt-1" aria-hidden="true" />
+              <div>
+                <p className="text-sm font-extrabold text-slate-900">Conectar otro de mis dispositivos</p>
+                <p className="text-xs font-semibold text-slate-600 leading-relaxed mt-0.5">
+                  Usa este enlace en otro celular o computador si tu cuenta ya tiene acceso activo a este expediente.
+                </p>
+              </div>
+            </div>
             <button
               type="button"
-              onClick={copiarEnlace}
-              className="inline-flex h-11 items-center justify-center gap-2 rounded-2xl border border-slate-200 bg-white px-4 text-sm font-extrabold text-slate-800 hover:border-teal-600 hover:text-teal-800"
+              onClick={copiarEnlaceReconexion}
+              className="inline-flex h-11 shrink-0 items-center justify-center gap-1.5 rounded-xl border border-teal-200 bg-white px-4 text-sm font-extrabold text-teal-800 hover:bg-teal-50"
             >
               <Copy className="h-4 w-4" aria-hidden="true" />
               Copiar enlace para otro dispositivo
             </button>
+          </div>
+
+          <div className="flex flex-col sm:flex-row flex-wrap gap-2">
+            {capacidades.puedeAdministrarAccesos && (
+              <button
+                type="button"
+                onClick={abrirHoja}
+                disabled={abriendo}
+                className="inline-flex h-11 items-center justify-center gap-2 rounded-2xl border border-slate-200 bg-white px-4 text-sm font-extrabold text-slate-800 hover:border-teal-600 hover:text-teal-800 disabled:opacity-60"
+              >
+                {abriendo ? (
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                ) : (
+                  <ExternalLink className="h-4 w-4" aria-hidden="true" />
+                )}
+                Abrir la hoja
+                <span className="sr-only"> (se abre en otra pestaña)</span>
+              </button>
+            )}
             {!formularioVisible && (
               <button
                 type="button"
-                onClick={() => setCambiando(true)}
+                onClick={() => setAgregandoOtro(true)}
                 aria-expanded={false}
                 aria-controls={`${idCampo}-formulario`}
-                className="inline-flex h-11 items-center justify-center gap-2 rounded-2xl px-4 text-xs font-bold text-slate-600 hover:text-slate-900 hover:bg-slate-50"
+                className="inline-flex h-11 items-center justify-center gap-2 rounded-2xl border border-slate-200 bg-white px-4 text-sm font-extrabold text-slate-800 hover:border-teal-600 hover:text-teal-800"
               >
-                <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-                Cambiar dirección de la hoja
+                <Plus className="h-4 w-4" aria-hidden="true" />
+                Conectar otro expediente familiar
               </button>
             )}
           </div>
           {hecho && !formularioVisible && (
-            <p role="status" className="rounded-xl bg-emerald-50 p-3 text-xs font-semibold text-emerald-800">
-              Hoja registrada.{' '}
+            <p role="status" className="rounded-xl bg-emerald-50 p-3 text-xs font-semibold text-emerald-900">
+              Expediente conectado.{' '}
               {pendingSyncCount > 0
                 ? `Quedan ${pendingSyncCount} cambio(s) por reenviar: se intentarán de nuevo solos.`
-                : 'Los cambios que estaban esperando ya se enviaron.'}
+                : 'Los datos del expediente ya están sincronizados.'}
             </p>
           )}
           {errorAbrir && (
-            <p role="alert" className="rounded-xl bg-red-50 p-3 text-xs font-semibold text-red-700">
+            <p role="alert" className="rounded-xl bg-red-50 p-3 text-xs font-semibold text-red-800">
               {errorAbrir}
             </p>
           )}
@@ -183,40 +319,54 @@ export default function TarjetaHojaFamiliar() {
       )}
 
       {formularioVisible && (
-        <form id={`${idCampo}-formulario`} onSubmit={comprobar} className="flex flex-col gap-2">
-          <label htmlFor={idCampo} className="text-xs font-extrabold text-slate-700">
-            {conectada ? 'Cambiar la dirección del despliegue' : 'Dirección del despliegue'}
-          </label>
-          <input
-            id={idCampo}
-            type="url"
-            inputMode="url"
-            autoComplete="off"
-            spellCheck={false}
-            required
-            value={url}
-            onChange={(e) => setUrl(e.target.value)}
-            placeholder="https://script.google.com/macros/s/…/exec"
-            aria-describedby={idAyuda}
-            aria-invalid={error ? true : undefined}
-            className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm font-semibold text-slate-800 focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/20"
-          />
-          <p id={idAyuda} className="text-[11px] text-slate-500 font-semibold leading-relaxed">
-            En Apps Script: <strong>Implementar ▸ Administrar implementaciones</strong>, y copia la URL de la
-            aplicación web. Se comprueba antes de guardarla.
+        <form id={`${idCampo}-formulario`} onSubmit={comprobar} className="flex flex-col gap-3 border-t border-slate-100 pt-3">
+          <div className="flex flex-col gap-1">
+            <label htmlFor={idAlias} className="text-xs font-extrabold text-slate-800">
+              Nombre para reconocer este expediente (opcional)
+            </label>
+            <input
+              id={idAlias}
+              type="text"
+              maxLength={60}
+              value={alias}
+              onChange={(e) => setAlias(e.target.value)}
+              placeholder="Ej. Familia Nuclear o Abuelos Maternos"
+              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm font-semibold text-slate-900 focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/20"
+            />
+          </div>
+
+          <div className="flex flex-col gap-1">
+            <label htmlFor={idCampo} className="text-xs font-extrabold text-slate-800">
+              {conectada ? 'Enlace o dirección /exec del otro expediente' : 'Enlace de conexión o dirección del despliegue (/exec)'}
+            </label>
+            <input
+              id={idCampo}
+              type="url"
+              inputMode="url"
+              autoComplete="off"
+              spellCheck={false}
+              required
+              value={url}
+              onChange={(e) => setUrl(e.target.value)}
+              placeholder="https://script.google.com/macros/s/…/exec"
+              aria-describedby={idAyuda}
+              aria-invalid={error ? true : undefined}
+              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm font-semibold text-slate-900 focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/20"
+            />
+          </div>
+          <p id={idAyuda} className="text-xs text-slate-600 font-semibold leading-relaxed">
+            Pega el enlace «Conectar otro dispositivo» o, desde Apps Script,{' '}
+            <strong>Implementar ▸ Administrar implementaciones</strong> (URL terminada en <code>/exec</code>).
           </p>
 
           {error && (
-            <p role="alert" className="rounded-xl bg-red-50 p-3 text-xs font-semibold text-red-700">
+            <p role="alert" className="rounded-xl bg-red-50 p-3 text-xs font-semibold text-red-800">
               {error}
             </p>
           )}
           {hecho && (
-            <p role="status" className="rounded-xl bg-emerald-50 p-3 text-xs font-semibold text-emerald-800">
-              Hoja registrada.{' '}
-              {pendingSyncCount > 0
-                ? `Quedan ${pendingSyncCount} cambio(s) por reenviar: se intentarán de nuevo solos.`
-                : 'Los cambios que estaban esperando ya se enviaron.'}
+            <p role="status" className="rounded-xl bg-emerald-50 p-3 text-xs font-semibold text-emerald-900">
+              Expediente registrado.
             </p>
           )}
 
@@ -226,17 +376,18 @@ export default function TarjetaHojaFamiliar() {
             className="mt-1 inline-flex h-11 items-center justify-center gap-2 rounded-2xl bg-teal-700 px-4 text-sm font-extrabold text-white hover:bg-teal-800 disabled:opacity-60"
           >
             {ocupado && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
-            {ocupado ? 'Comprobando…' : 'Comprobar y guardar'}
+            {ocupado ? 'Comprobando…' : 'Comprobar y conectar'}
           </button>
           {conectada && (
             <button
               type="button"
               onClick={() => {
-                setCambiando(false);
+                setAgregandoOtro(false);
                 setError(null);
                 setUrl('');
+                setAlias('');
               }}
-              className="inline-flex h-10 items-center justify-center rounded-2xl px-4 text-xs font-bold text-slate-600 hover:text-slate-900 hover:bg-slate-50"
+              className="inline-flex h-11 items-center justify-center rounded-2xl px-4 text-sm font-bold text-slate-700 hover:text-slate-900 hover:bg-slate-50"
             >
               Cancelar
             </button>

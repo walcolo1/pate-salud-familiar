@@ -136,14 +136,20 @@ describe('borrar es dar de baja', () => {
     expect(m?.pacienteId).toBe('p1');
   });
 
-  it('la baja de algo que cuelga de un paciente también dice de quién es', async () => {
-    // Sin paciente el router la rechaza; y como `deleteX` solo recibe un
-    // identificador, el paciente tiene que salir de él.
+  it('la baja de algo que cuelga de un paciente envía el pacienteId (memberId) real (Fase 4)', async () => {
     const { repo, espia } = banco();
-    await repo.darDeBajaAppointment(CTX, 'c1');
-    const m = envio(espia).payload?.mutaciones?.[0];
-    expect(m?.tabla).toBe('CITAS');
-    expect(m?.fila.id).toBe('c1');
+    await repo.darDeBajaAppointment(CTX, 'c1', 'p-real-1');
+    const mCita = envio(espia, 0).payload?.mutaciones?.[0];
+    expect(mCita?.tabla).toBe('CITAS');
+    expect(mCita?.fila.id).toBe('c1');
+    expect(mCita?.pacienteId).toBe('p-real-1');
+    expect(mCita?.fila.paciente_id).toBe('p-real-1');
+
+    await repo.darDeBajaDocument(CTX, 'doc-9', 'p-real-2');
+    const mDoc = envio(espia, 1).payload?.mutaciones?.[0];
+    expect(mDoc?.tabla).toBe('DOCUMENTOS');
+    expect(mDoc?.pacienteId).toBe('p-real-2');
+    expect(mDoc?.fila.paciente_id).toBe('p-real-2');
   });
 });
 
@@ -179,7 +185,7 @@ describe('lo que no tiene dónde escribirse, lo dice', () => {
 
   it('crear una familia no existe: la familia es la hoja', async () => {
     const { repo, espia } = banco();
-    await expect(repo.createFamily(CTX, 'Los Colorado')).rejects.toThrow();
+    await expect(repo.createFamily(CTX, 'Familia Ficticia')).rejects.toThrow();
     expect(espia).not.toHaveBeenCalled();
   });
 
@@ -227,10 +233,14 @@ describe('lo que no tiene dónde escribirse, lo dice', () => {
     // Ida y vuelta: la misma fila, releída de la hoja, da el mismo resultado.
     const enc = encabezadosDe('EXAMENES_RESULTADOS') ?? [];
     const { repo: lector } = banco([
-      { ok: true, data: { esquema: 6, revision: 1, tablas: {
-        PACIENTES: [['p1', 'HUMANO', 'Ana', '', 'ACTIVE', '', '', '', '']],
-        EXAMENES_RESULTADOS: [enc.map((c) => String(fila[c] ?? ''))],
-      } } },
+      {
+        ok: true, data: {
+          esquema: 6, revision: 1, tablas: {
+            PACIENTES: [['p1', 'HUMANO', 'Ana', '', 'ACTIVE', '', '', '', '']],
+            EXAMENES_RESULTADOS: [enc.map((c) => String(fila[c] ?? ''))],
+          }
+        }
+      },
     ]);
     const [leido] = (await lector.loadAll(CTX)).examResults.e1;
     expect(leido).toMatchObject({
@@ -269,6 +279,51 @@ describe('invitar y revocar pasan por el router, no por la hoja', () => {
     const { payload } = envio(espia) as unknown as { payload: Record<string, unknown> };
     expect(payload.rol).toBe('MIEMBRO');
     expect(payload.pacientes).toBe('p1');
+  });
+
+  it('Fase 4 · invitarConEnlace devuelve enlace único y envía múltiples pacientes/mascotas sin truncar', async () => {
+    const ENLACE_DEVUELTO = 'https://pate.example/invitacion?t=abc123&backend=https%3A%2F%2Fscript.google.com%2Fmacros%2Fs%2F12345678901234567890%2Fexec';
+    const { repo, espia } = banco([
+      { ok: true, data: { invitada: true, expiraEn: 7, enlace: ENLACE_DEVUELTO, correoEnviado: true } },
+    ]);
+
+    const res = await repo.invitarConEnlace(CTX, 'Cuidador.Ficticio@GMail.com', 'CAREGIVER', {
+      pacientes: 'p1, p2, pet-1',
+    });
+
+    const { accion, payload } = envio(espia) as unknown as {
+      accion: string;
+      payload: Record<string, unknown>;
+    };
+    expect(accion).toBe('invitar');
+    expect(payload.email).toBe('cuidadorficticio@gmail.com');
+    expect(payload.rol).toBe('CUIDADOR');
+    expect(payload.pacientes).toBe('p1,p2,pet-1');
+    expect(res).toEqual({
+      email: 'cuidadorficticio@gmail.com',
+      enlace: ENLACE_DEVUELTO,
+      correoEnviado: true,
+      expiraEn: 7,
+    });
+  });
+
+  it('Fase 4 · cambiarRolAcceso envía cambiarRol con el rol y lista completa de pacientes', async () => {
+    const { repo, espia } = banco([{ ok: true, data: { cambiada: true } }]);
+    await repo.cambiarRolAcceso(CTX, 'Lector.Ficticio@gmail.com', 'VIEWER', {
+      pacientes: 'p1,pet-1',
+      pacientePropio: '',
+    });
+    const { accion, payload } = envio(espia) as unknown as {
+      accion: string;
+      payload: Record<string, unknown>;
+    };
+    expect(accion).toBe('cambiarRol');
+    expect(payload).toEqual({
+      email: 'lectorficticio@gmail.com',
+      rol: 'LECTOR',
+      pacientes: 'p1,pet-1',
+      pacientePropio: '',
+    });
   });
 
   it('el rol de titular no se reparte', async () => {
@@ -312,17 +367,33 @@ describe('loadAll', () => {
     data: { esquema: 3, revision: 4, tablas },
   });
 
-  it('con una sola petición cuando el rol lo permite', async () => {
-    // `exportar` trae el expediente entero. La alternativa —`consultar` por
-    // paciente y por pestaña— son once peticiones por persona.
+  it('con una sola petición mediante leerExpediente e hidratando miAcceso y familia (Fase 4)', async () => {
     const { repo, espia } = banco([
-      exportar({ PACIENTES: [['p1', 'HUMANO', 'Ana', '', 'ACTIVE', '', '', '', '']] }),
+      {
+        ok: true,
+        data: {
+          esquema: 6,
+          revision: 4,
+          familia: { familiaId: 'fam-1', nombre: 'Familia Ficticia' },
+          miAcceso: {
+            email: 'cuidador@example.invalid',
+            rol: 'CUIDADOR',
+            alcanceTotal: false,
+            pacientesPermitidos: ['p1'],
+            pacientePropio: null,
+          },
+          tablas: { PACIENTES: [['p1', 'HUMANO', 'Ana', '', 'ACTIVE', '', '', '', '']] },
+        },
+      },
     ]);
 
     const datos = await repo.loadAll(CTX);
     expect(espia).toHaveBeenCalledTimes(1);
-    expect(envio(espia).accion).toBe('exportar');
+    expect(envio(espia).accion).toBe('leerExpediente');
     expect(datos.members.map((m) => m.fullName)).toEqual(['Ana']);
+    expect(datos.miAcceso?.rol).toBe('CUIDADOR');
+    expect(datos.familia?.nombre).toBe('Familia Ficticia');
+    expect(datos.despliegueAntiguo).toBe(false);
   });
 
   it('colapsa las filas repetidas: la última manda', async () => {
@@ -368,18 +439,30 @@ describe('loadAll', () => {
     expect(estados).toEqual({ v1: 'COMPLETED', v2: 'SCHEDULED', v3: 'SCHEDULED' });
   });
 
-  it('si el rol no llega a exportar, se pregunta paciente a paciente', async () => {
+  it('compatibilidad retroactiva: si una hoja antigua responde ACCION_DESCONOCIDA a leerExpediente, cae a exportar y luego por paciente', async () => {
+    const { repo: repoTitularAntiguo, espia: espiaTitular } = banco([
+      { ok: false, error: 'ACCION_DESCONOCIDA' },
+      exportar({ PACIENTES: [['p1', 'HUMANO', 'Ana', '', 'ACTIVE', '', '', '', '']] }),
+    ]);
+    const datosTitular = await repoTitularAntiguo.loadAll(CTX);
+    expect(envio(espiaTitular, 0).accion).toBe('leerExpediente');
+    expect(envio(espiaTitular, 1).accion).toBe('exportar');
+    expect(datosTitular.miAcceso?.rol).toBe('TITULAR');
+    expect(datosTitular.despliegueAntiguo).toBe(true);
+
     const { repo, espia } = banco([
+      { ok: false, error: 'ACCION_DESCONOCIDA' },
       { ok: false, error: 'PERMISO_INSUFICIENTE' },
       { ok: true, data: { filas: [['p1', 'HUMANO', 'Ana', '', 'ACTIVE', '', '', '', '']], revision: 4 } },
     ]);
 
     const datos = await repo.loadAll(CTX);
-    expect(envio(espia, 0).accion).toBe('exportar');
-    expect(envio(espia, 1).accion).toBe('listarPacientes');
+    expect(envio(espia, 0).accion).toBe('leerExpediente');
+    expect(envio(espia, 1).accion).toBe('exportar');
+    expect(envio(espia, 2).accion).toBe('listarPacientes');
     expect(datos.members.map((m) => m.id)).toEqual(['p1']);
-    // Y a partir de ahí, una consulta por pestaña y paciente.
-    expect(envio(espia, 2).accion).toBe('consultar');
+    expect(datos.despliegueAntiguo).toBe(true);
+    expect(envio(espia, 3).accion).toBe('consultar');
   });
 
   it('los valores de examen vuelven agrupados por examen', async () => {
@@ -422,7 +505,7 @@ describe('loadAll', () => {
 describe('lo que solo observa puede no observar nada', () => {
   it('watchAll devuelve un desuscriptor y no llama a nadie', async () => {
     const { repo, espia } = banco();
-    const parar = repo.watchAll(CTX, () => {});
+    const parar = repo.watchAll(CTX, () => { });
     expect(typeof parar).toBe('function');
     parar();
     expect(espia).not.toHaveBeenCalled();
@@ -801,6 +884,87 @@ describe('invitacionesDesdeAccesos (Bloque L)', () => {
     ]);
     expect(invitacionesDesdeAccesos(null)).toEqual([]);
   });
+
+  it('conserva todos los pacientes y mascotas asignados sin truncar en el primero y normaliza Gmail', () => {
+    const lista = invitacionesDesdeAccesos([
+      {
+        email: 'Cuidador.Test+familia@gmail.com',
+        rol: 'CUIDADOR',
+        pacientes: 'p1, p2, pet-1',
+        pacientePropio: 'p1',
+        estado: 'ACTIVO',
+        ultimoAcceso: '2026-11-20T10:00:00Z',
+      },
+      {
+        email: 'lectora@example.invalid',
+        rol: 'LECTOR',
+        pacientes: '*',
+        estado: 'PENDIENTE',
+      },
+    ]);
+
+    expect(lista).toHaveLength(2);
+    expect(lista[0]).toMatchObject({
+      id: 'cuidadortest@gmail.com',
+      invitedEmail: 'cuidadortest@gmail.com',
+      role: 'CAREGIVER',
+      status: 'ACCEPTED',
+      invitedMemberId: 'p1',
+      pacientesAsignados: 'p1,p2,pet-1',
+      assignedPatientIds: ['p1', 'p2', 'pet-1'],
+      alcanceTotal: false,
+      pacientePropio: 'p1',
+      ultimoAcceso: '2026-11-20T10:00:00Z',
+    });
+    expect(lista[1]).toMatchObject({
+      id: 'lectora@example.invalid',
+      role: 'VIEWER',
+      status: 'PENDING',
+      pacientesAsignados: '*',
+      assignedPatientIds: [],
+      alcanceTotal: true,
+    });
+  });
+
+  it('invitarConEnlace devuelve el enlace único y cambiarRolAcceso envía lista completa de pacientes y pacientePropio', async () => {
+    const { repo, espia } = banco([
+      { ok: true, data: { invitada: true, expiraEn: 7, enlace: 'https://pate.app/invitacion?t=abc&backend=https%3A%2F%2Fscript.google.com%2Fmacros%2Fs%2Fdemo%2Fexec', correoEnviado: true } },
+      { ok: true, data: { actualizado: true } },
+    ]);
+
+    const res = await repo.invitarConEnlace!(CTX, 'familiar@example.invalid', 'CAREGIVER', {
+      pacientes: 'p1, p2, pet-1',
+      pacientePropio: 'p1',
+    });
+    expect(res).toMatchObject({
+      email: 'familiar@example.invalid',
+      correoEnviado: true,
+      expiraEn: 7,
+    });
+    expect(res.enlace).toContain('/invitacion?t=abc');
+    expect(envio(espia, 0)).toMatchObject({
+      accion: 'invitar',
+      payload: {
+        email: 'familiar@example.invalid',
+        rol: 'CUIDADOR',
+        pacientes: 'p1,p2,pet-1',
+        pacientePropio: 'p1',
+      },
+    });
+
+    await repo.cambiarRolAcceso!(CTX, 'familiar@example.invalid', 'VIEWER', {
+      pacientes: '*',
+    });
+    expect(envio(espia, 1)).toMatchObject({
+      accion: 'cambiarRol',
+      payload: {
+        email: 'familiar@example.invalid',
+        rol: 'LECTOR',
+        pacientes: '*',
+        pacientePropio: '',
+      },
+    });
+  });
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -859,10 +1023,14 @@ describe('Bloque O · mascota de punta a punta en las pestañas existentes', () 
   });
 
   it('una mascota con notas antiguas en texto plano se lee igual que siempre', async () => {
-    const { repo } = banco([{ ok: true, data: { esquema: 6, revision: 1, tablas: {
-      PACIENTES: [['p1', 'HUMANO', 'Ana', '', 'ACTIVE', '', '', '', ''], celdas('PACIENTES', { id: 'pet-2', tipo: 'MASCOTA', nombre: 'Toby', activo: 'SI', notas: 'Come dos veces' })],
-      PERFIL_MASCOTA: [celdas('PERFIL_MASCOTA', { paciente_id: 'pet-2', especie: 'GATO', responsable_id: 'p1' })],
-    } } }]);
+    const { repo } = banco([{
+      ok: true, data: {
+        esquema: 6, revision: 1, tablas: {
+          PACIENTES: [['p1', 'HUMANO', 'Ana', '', 'ACTIVE', '', '', '', ''], celdas('PACIENTES', { id: 'pet-2', tipo: 'MASCOTA', nombre: 'Toby', activo: 'SI', notas: 'Come dos veces' })],
+          PERFIL_MASCOTA: [celdas('PERFIL_MASCOTA', { paciente_id: 'pet-2', especie: 'GATO', responsable_id: 'p1' })],
+        }
+      }
+    }]);
     const d = await repo.loadAll(CTX);
     expect(d.pets[0]).toMatchObject({ nombre: 'Toby', notas: 'Come dos veces', ficha: {} });
   });

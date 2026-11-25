@@ -77,7 +77,7 @@ export default function RemindersPage() {
   };
 
   return (
-    <div className="flex flex-col gap-6 select-none pb-12">
+    <div className="flex flex-col gap-6 pb-12">
       
       {/* Header Info */}
       <section className="bg-white p-5 rounded-3xl border border-slate-100 shadow-sm">
@@ -166,7 +166,7 @@ export default function RemindersPage() {
                       <h4 className={`text-xs font-extrabold truncate ${isCompleted ? 'line-through text-slate-500' : 'text-slate-800'}`}>
                         {rem.title}
                       </h4>
-                      <span className="text-[9px] font-extrabold bg-slate-50 text-slate-500 px-2 py-0.5 rounded-full uppercase border border-slate-200/50">
+                      <span className="text-xs font-extrabold bg-slate-50 text-slate-700 px-2 py-0.5 rounded-full uppercase border border-slate-200">
                         {patient}
                       </span>
                     </div>
@@ -235,7 +235,7 @@ export default function RemindersPage() {
                   <div className="flex-1 min-w-0">
                     <div className="flex justify-between items-start mb-0.5">
                       <h4 className="text-xs font-extrabold text-slate-800 truncate leading-none mb-1">{task.title}</h4>
-                      <span className="text-[9px] font-extrabold bg-slate-50 text-slate-500 px-2 py-0.5 rounded-full uppercase border border-slate-200/50">
+                      <span className="text-xs font-extrabold bg-slate-50 text-slate-700 px-2 py-0.5 rounded-full uppercase border border-slate-200">
                         {patient}
                       </span>
                     </div>
@@ -245,7 +245,7 @@ export default function RemindersPage() {
                     
                     {/* Priority and due date */}
                     <div className="flex items-center gap-2">
-                      <span className={`text-[9px] font-extrabold px-2 py-0.5 rounded-full border ${getPriorityColor(task.priority)}`}>
+                      <span className={`text-xs font-extrabold px-2 py-0.5 rounded-full border ${getPriorityColor(task.priority)}`}>
                         Prioridad {getPriorityLabel(task.priority)}
                       </span>
                       {task.dueDate && (

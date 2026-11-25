@@ -14,6 +14,7 @@ import {
   type TipoVacuna,
 } from '@/domain/cuidadoMascota';
 import { estadoDeVacuna } from '@/lib/vacunasMascota';
+import { documentoTieneContenidoAbrible, esUrlDriveHistoricaSegura } from '@/lib/documentosProxy';
 import type { ClinicalDocument } from '@/domain/models';
 import { BOTON, CAMPO, Campo, Chip, Errores, Tarjeta, fechaCorta, numeroOpcional, pesos } from './ui';
 
@@ -36,12 +37,13 @@ interface Props {
   documentos: ClinicalDocument[];
   puedeEditar: boolean;
   onGuardar: (e: EntradaVacunaVet) => Validacion;
+  onAbrirDocumento?: (doc: ClinicalDocument) => void;
 }
 
 const TONO_ESTADO = { vencida: 'rojo', proxima: 'ambar', 'al-dia': 'verde', 'sin-refuerzo': 'gris' } as const;
 const NOMBRE_ESTADO = { vencida: 'Vencida', proxima: 'Próxima', 'al-dia': 'Al día', 'sin-refuerzo': 'Sin refuerzo' } as const;
 
-export default function ModuloVacunas({ mascota, vacunas, documentos, puedeEditar, onGuardar }: Props) {
+export default function ModuloVacunas({ mascota, vacunas, documentos, puedeEditar, onGuardar, onAbrirDocumento }: Props) {
   const catalogo = vacunasDeEspecie(mascota.especie);
   const [abierto, setAbierto] = useState(false);
   const [vacuna, setVacuna] = useState('');
@@ -119,8 +121,12 @@ export default function ModuloVacunas({ mascota, vacunas, documentos, puedeEdita
                 </p>
                 <p className="text-[11px] font-semibold text-slate-700">{est.mensaje}</p>
                 {doc && (
-                  doc.driveUrl ? (
-                    <a href={doc.driveUrl} target="_blank" rel="noreferrer" className="text-[11px] font-extrabold text-teal-800 underline">Ver certificado: {doc.fileName}</a>
+                  onAbrirDocumento && documentoTieneContenidoAbrible(doc) ? (
+                    <button type="button" onClick={() => onAbrirDocumento(doc)} className="self-start text-[11px] font-extrabold text-teal-800 underline">
+                      Ver certificado: {doc.fileName}
+                    </button>
+                  ) : esUrlDriveHistoricaSegura(doc.driveUrl) ? (
+                    <a href={doc.driveUrl} target="_blank" rel="noopener noreferrer" className="text-[11px] font-extrabold text-teal-800 underline">Ver certificado: {doc.fileName}</a>
                   ) : (
                     <span className="text-[11px] font-semibold text-slate-700">Certificado: {doc.fileName}</span>
                   )

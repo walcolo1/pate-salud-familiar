@@ -258,7 +258,19 @@ describe('los roles que no son titular', () => {
   it('CUIDADOR hace lo clínico pero no reparte accesos', () => {
     const cuidador = acceso('CUIDADOR', { pacientesPermitidos: ['p_ana'] });
     expect(puede(cuidador, 'ESCRIBIR_MEDICACION', 'p_ana')).toBe(true);
+    expect(puede(cuidador, 'SINCRONIZAR_CALENDARIO_TITULAR', 'p_ana')).toBe(true);
+    expect(puede(cuidador, 'SINCRONIZAR_CALENDARIO_TITULAR', 'p_otro')).toBe(false);
     expect(puede(cuidador, 'ADMINISTRAR_ACCESOS')).toBe(false);
+  });
+
+  it('SINCRONIZAR_CALENDARIO_TITULAR solo se concede a TITULAR y CUIDADOR en alcance', () => {
+    expect(puede(acceso('TITULAR'), 'SINCRONIZAR_CALENDARIO_TITULAR', 'p_ana')).toBe(true);
+    expect(
+      puede(acceso('MIEMBRO', { pacientesPermitidos: ['p_ana'] }), 'SINCRONIZAR_CALENDARIO_TITULAR', 'p_ana'),
+    ).toBe(false);
+    expect(
+      puede(acceso('LECTOR', { pacientesPermitidos: ['p_ana'] }), 'SINCRONIZAR_CALENDARIO_TITULAR', 'p_ana'),
+    ).toBe(false);
   });
 
   it('el alcance de cada rol solo crece hacia arriba', () => {

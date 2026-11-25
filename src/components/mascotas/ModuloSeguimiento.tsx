@@ -20,6 +20,7 @@ import {
   type RecordatorioMascota,
 } from '@/domain/cuidadoMascota';
 import { construirComparativo, type ResultadoParaGuardar } from '@/lib/resultadosLaboratorio';
+import { documentoTieneContenidoAbrible, esUrlDriveHistoricaSegura } from '@/lib/documentosProxy';
 import { BOTON, BOTON_SECUNDARIO, CAMPO, Campo, Chip, Tarjeta, fechaCorta, pesos } from './ui';
 
 interface Props {
@@ -36,6 +37,7 @@ interface Props {
   onPosponer: (r: RecordatorioMascota, dias: number) => void;
   onGuardarExamen: (datos: DatosExamen, resultados: ResultadoParaGuardar[]) => void;
   onSubirDocumento: (archivo: File, categoria: string, descripcion: string) => Promise<void>;
+  onAbrirDocumento?: (doc: ClinicalDocument) => void;
 }
 
 const TONO = { VENCIDO: 'rojo', HOY: 'ambar', PROXIMO: 'azul' } as const;
@@ -121,7 +123,15 @@ export default function ModuloSeguimiento(p: Props) {
             {p.documentos.map((d) => (
               <li key={d.id} className="flex flex-wrap items-center gap-2 text-xs font-bold text-slate-800">
                 <FileText aria-hidden className="h-4 w-4 text-teal-700" />
-                {d.driveUrl ? <a href={d.driveUrl} target="_blank" rel="noreferrer" className="underline text-teal-800">{d.fileName}</a> : d.fileName}
+                {p.onAbrirDocumento && documentoTieneContenidoAbrible(d) ? (
+                  <button type="button" onClick={() => p.onAbrirDocumento?.(d)} className="underline text-teal-800">
+                    {d.fileName}
+                  </button>
+                ) : esUrlDriveHistoricaSegura(d.driveUrl) ? (
+                  <a href={d.driveUrl} target="_blank" rel="noopener noreferrer" className="underline text-teal-800">{d.fileName}</a>
+                ) : (
+                  d.fileName
+                )}
                 <span className="text-[11px] font-semibold text-slate-600">{d.clinicalCategory ?? ''} · {fechaCorta(d.uploadedAt)}{d.description ? ` · ${d.description}` : ''}</span>
               </li>
             ))}

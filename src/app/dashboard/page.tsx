@@ -50,8 +50,7 @@ export default function DashboardPage() {
     cargandoExpediente,
     isLoading,
     pets,
-    
-    
+    capacidades,
     checkPendingInvitations
   } = useApp();
 
@@ -409,13 +408,13 @@ export default function DashboardPage() {
                   </div>
                   <div className="text-center w-full min-w-0">
                     <p className="text-xs font-bold text-slate-800 leading-tight truncate max-w-[90px] mx-auto">{member.fullName.split(' ')[0]}</p>
-                    <span className="text-[9px] text-slate-500 font-semibold">{RELACION_CORTA[member.relationship] ?? 'Familiar'}</span>
+                    <span className="text-xs text-slate-600 font-semibold">{RELACION_CORTA[member.relationship] ?? 'Familiar'}</span>
                     {member.documentType && member.documentNumber && (
-                      <p className="text-[9px] text-teal-700 font-extrabold mt-0.5 truncate max-w-[95px] mx-auto leading-none">
+                      <p className="text-xs text-teal-800 font-extrabold mt-0.5 truncate max-w-[95px] mx-auto leading-none">
                         {formatDocument(member.documentType, member.documentNumber)}
                       </p>
                     )}
-                    <p className="text-[8px] text-slate-500 font-bold mt-0.5 truncate max-w-[95px] mx-auto leading-none">
+                    <p className="text-xs text-slate-600 font-bold mt-0.5 truncate max-w-[95px] mx-auto leading-none">
                       {formatDocumentCount(getMemberDocCount(member.id))}
                     </p>
                   </div>
@@ -423,15 +422,17 @@ export default function DashboardPage() {
               ))}
  
               {/* Add member shortcut */}
-              <Link
-                href="/members/new"
-                className="flex flex-col items-center justify-center gap-2 bg-slate-100/50 hover:bg-slate-100 p-4 rounded-2xl min-w-[110px] min-h-[118px] border border-dashed border-slate-200 transition-all duration-200 active:scale-95 shrink-0"
-              >
-                <div className="h-10 w-10 rounded-full bg-white text-teal-700 flex items-center justify-center border border-slate-200">
-                  <Plus className="h-5 w-5" />
-                </div>
-                <span className="text-[10px] font-bold text-teal-700">Añadir</span>
-              </Link>
+              {capacidades.puedeGestionarMiembros && (
+                <Link
+                  href="/members/new"
+                  className="flex flex-col items-center justify-center gap-2 bg-slate-100/50 hover:bg-slate-100 p-4 rounded-2xl min-w-[110px] min-h-[118px] border border-dashed border-slate-200 transition-all duration-200 active:scale-95 shrink-0"
+                >
+                  <div className="h-10 w-10 rounded-full bg-white text-teal-700 flex items-center justify-center border border-slate-200">
+                    <Plus className="h-5 w-5" />
+                  </div>
+                  <span className="text-xs font-bold text-teal-800">Añadir</span>
+                </Link>
+              )}
             </>
           )}
         </div>
@@ -455,7 +456,7 @@ export default function DashboardPage() {
             icono={PawPrint}
             titulo="Aún no hay mascotas"
             descripcion="Lleva su peso, sus vacunas y sus visitas al veterinario junto al resto de la familia."
-            accion={{ tipo: 'enlace', etiqueta: 'Añadir mascota', href: '/mascotas?nueva=1' }}
+            accion={capacidades.puedeGestionarMiembros ? { tipo: 'enlace', etiqueta: 'Añadir mascota', href: '/mascotas?nueva=1' } : undefined}
           />
         ) : (
           <div className="flex items-center gap-3.5 overflow-x-auto pb-2 scrollbar-none w-full">
@@ -471,25 +472,27 @@ export default function DashboardPage() {
                 </span>
                 <span className="text-center w-full min-w-0">
                   <span className="block text-xs font-bold text-slate-800 leading-tight truncate max-w-[90px] mx-auto">{p.nombre}</span>
-                  <span className="block text-[9px] text-slate-500 font-semibold">{NOMBRE_ESPECIE[p.especie] ?? 'Mascota'}</span>
+                  <span className="block text-xs text-slate-600 font-semibold">{NOMBRE_ESPECIE[p.especie] ?? 'Mascota'}</span>
                 </span>
               </Link>
             ))}
-            <Link
-              href="/mascotas?nueva=1"
-              className="flex flex-col items-center justify-center gap-2 bg-slate-100/50 hover:bg-slate-100 p-4 rounded-2xl min-w-[110px] min-h-[118px] border border-dashed border-slate-200 transition-all duration-200 active:scale-95 shrink-0"
-            >
-              <span aria-hidden="true" className="h-10 w-10 rounded-full bg-white text-teal-700 flex items-center justify-center border border-slate-200">
-                <Plus className="h-5 w-5" />
-              </span>
-              <span className="text-[10px] font-bold text-teal-700">Añadir mascota</span>
-            </Link>
+            {capacidades.puedeGestionarMiembros && (
+              <Link
+                href="/mascotas?nueva=1"
+                className="flex flex-col items-center justify-center gap-2 bg-slate-100/50 hover:bg-slate-100 p-4 rounded-2xl min-w-[110px] min-h-[118px] border border-dashed border-slate-200 transition-all duration-200 active:scale-95 shrink-0"
+              >
+                <span aria-hidden="true" className="h-10 w-10 rounded-full bg-white text-teal-700 flex items-center justify-center border border-slate-200">
+                  <Plus className="h-5 w-5" />
+                </span>
+                <span className="text-xs font-bold text-teal-800">Añadir mascota</span>
+              </Link>
+            )}
           </div>
         )}
       </section>
 
       {/* ── Quick Actions Grid ───────────────────────────────────────────── */}
-      <section className="grid grid-cols-2 md:grid-cols-3 gap-4 select-none">
+      <section className="grid grid-cols-2 md:grid-cols-3 gap-4">
         <Link
           href="/members"
           className="flex items-center gap-4 bg-white p-4 rounded-2xl border border-slate-100 shadow-sm hover:shadow-md transition-all duration-200"
@@ -527,7 +530,7 @@ export default function DashboardPage() {
               <div className="p-3 bg-amber-100 text-amber-700 rounded-xl">
                 <Mail className="h-5 w-5" />
               </div>
-              <span className="absolute -top-1.5 -right-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-amber-500 text-white text-[9px] font-black leading-none shadow">
+              <span className="absolute -top-1.5 -right-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-amber-600 text-white text-xs font-black leading-none shadow">
                 {pendingCandidatesCount > 9 ? '9+' : pendingCandidatesCount}
               </span>
             </div>
@@ -584,7 +587,7 @@ export default function DashboardPage() {
                     <div className="flex-1 min-w-0">
                       <div className="flex justify-between items-start mb-0.5">
                         <h4 className="text-xs font-extrabold text-slate-800 leading-tight truncate">{appt.doctorName}</h4>
-                        <span className="text-[9px] font-extrabold bg-teal-50 text-teal-700 px-2 py-0.5 rounded-full uppercase">{patient}</span>
+                        <span className="text-xs font-extrabold bg-teal-50 text-teal-800 px-2 py-0.5 rounded-full uppercase">{patient}</span>
                       </div>
                       <p className="text-[10px] text-slate-500 font-bold mb-1.5">{appt.specialty} · {appt.location}</p>
                       <div className="flex items-center gap-1 text-[10px] text-teal-700 font-extrabold">
@@ -653,10 +656,10 @@ export default function DashboardPage() {
                     <div className="flex-1 min-w-0">
                       <div className="flex justify-between items-start mb-0.5">
                         <h4 className="text-xs font-extrabold text-slate-800 leading-tight truncate">{alert.title}</h4>
-                        <span className={`text-[9px] font-extrabold px-2 py-0.5 rounded-full ${
-                          alert.severity === 'error' ? 'bg-rose-100 text-rose-700' :
-                          alert.severity === 'warning' ? 'bg-amber-100 text-amber-700' :
-                          'bg-teal-100 text-teal-700'
+                        <span className={`text-xs font-extrabold px-2 py-0.5 rounded-full ${
+                          alert.severity === 'error' ? 'bg-rose-100 text-rose-800' :
+                          alert.severity === 'warning' ? 'bg-amber-100 text-amber-800' :
+                          'bg-teal-100 text-teal-800'
                         }`}>{alert.memberName}</span>
                       </div>
                       <p className="text-[10px] text-slate-500 font-bold leading-tight">{alert.description}</p>

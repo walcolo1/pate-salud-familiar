@@ -3,7 +3,7 @@ import { ColaDuradera, CLAVE_COLA, type AlmacenCola } from './colaDuradera';
 import { DespachadorCola, conectarDisparadores, construirLote, enviarConRepositorio } from './despachadorCola';
 import { RepositorioBackend, type SesionBackend } from './repositorioBackend';
 import { SesionGoogle, sujetoDe, tokenFalsoParaPruebas } from './sesionGoogle';
-import { huellaCuenta } from './huellaCuenta';
+import { huellaBackend, huellaCuenta } from './huellaCuenta';
 import type { RepositoryContext } from './dataRepository';
 
 /**
@@ -36,21 +36,26 @@ function disco() {
   return { almacen, datos };
 }
 
-/** La red: se corta y se restablece. Guarda qué lotes llegaron al router. */
+/** La red: se corta y se restablece. Guarda qué lotes llegaron y a qué URL. */
 function red() {
   const estado = { enLinea: false };
-  const recibidos: { accion: string; mutaciones: { tabla: string; fila: Record<string, unknown> }[] }[] = [];
-  const fetch = vi.fn(async (_url: string, init: RequestInit) => {
+  const recibidos: { url: string; accion: string; mutaciones: { tabla: string; fila: Record<string, unknown> }[] }[] = [];
+  const fetch = vi.fn(async (url: string, init: RequestInit) => {
     if (!estado.enLinea) throw new TypeError('Failed to fetch');
     const cuerpo = JSON.parse(String(init.body));
-    recibidos.push({ accion: cuerpo.accion, mutaciones: cuerpo.payload?.mutaciones ?? [] });
+    recibidos.push({ url, accion: cuerpo.accion, mutaciones: cuerpo.payload?.mutaciones ?? [] });
     return { ok: true, status: 200, json: async () => ({ ok: true, data: { aplicadas: 1, revision: recibidos.length } }) };
   }) as unknown as typeof globalThis.fetch;
   return { estado, recibidos, fetch };
 }
 
 /** Una pestaña: su sesión en memoria, su repositorio, su cola y su despachador. */
-function pestana(almacen: AlmacenCola, fetch: typeof globalThis.fetch, ahora: () => number) {
+function pestana(
+  almacen: AlmacenCola,
+  fetch: typeof globalThis.fetch,
+  ahora: () => number,
+  obtenerUrl: () => string | null = () => URL_BUENA,
+) {
   const sesion = new SesionGoogle({
     renovar: async () => null,
     ahora,
@@ -58,26 +63,40 @@ function pestana(almacen: AlmacenCola, fetch: typeof globalThis.fetch, ahora: ()
     registrarFallo: () => {},
   });
   const sesionBackend: SesionBackend = {
-    url: () => URL_BUENA,
+    url: obtenerUrl,
     idToken: () => sesion.idToken(),
     renovar: () => sesion.renovarAhora(),
     fetch,
   };
   const repo = new RepositorioBackend(sesionBackend);
   const cola = new ColaDuradera(almacen);
-  // Como en AppContext: la cuenta activa es la de la credencial con la que se
-  // va a enviar, y se compara por su huella.
+  // Como en AppContext: el contexto activo une la huella de la cuenta con la
+  // huella del backend de la familia activa.
   const despachador = new DespachadorCola({
     cola,
     enviar: enviarConRepositorio(repo),
-    cuentaActiva: async () => {
+    contextoActivo: async () => {
       const sub = sujetoDe(await sesion.idToken());
-      return sub ? huellaCuenta(cola.sal, sub) : null;
+      const url = obtenerUrl();
+      return {
+        cuenta: sub ? await huellaCuenta(cola.sal, sub) : null,
+        backend: url ? await huellaBackend(cola.sal, url) : null,
+      };
     },
   });
-  /** Encola con la huella de quien hace el cambio, como persistirPorMutacion. */
-  const encolarDe = async (sub: string, lote: Parameters<ColaDuradera['encolar']>[0]) =>
-    cola.encolar(lote, await huellaCuenta(cola.sal, sub));
+  /** Encola con la huella de quien hace el cambio y de la familia activa. */
+  const encolarDe = async (
+    sub: string,
+    lote: Parameters<ColaDuradera['encolar']>[0],
+    urlExplicita?: string,
+  ) => {
+    const destino = urlExplicita ?? obtenerUrl() ?? URL_BUENA;
+    return cola.encolar(
+      lote,
+      await huellaCuenta(cola.sal, sub),
+      await huellaBackend(cola.sal, destino),
+    );
+  };
   const oyentes = new Map<string, () => void>();
   const ventana = {
     addEventListener: (t: string, f: () => void) => void oyentes.set(t, f),
@@ -262,5 +281,46 @@ describe('Bloque I · dos cuentas en el mismo navegador', () => {
     await drenar();
     expect(net.recibidos.map((r) => r.mutaciones[0].fila.id)).toEqual(['de-B']);
     expect(p.cola.lotes().map((l) => l.id)).toHaveLength(1);
+  });
+
+  it('Fase 3 · mismo sub con 2 familias: lo encolado sin red en Familia A jamás se envía a Familia B', async () => {
+    const URL_FAM_A = 'https://script.google.com/macros/s/AKfycbFAMILIAA0123456789abcd/exec';
+    const URL_FAM_B = 'https://script.google.com/macros/s/AKfycbFAMILIAB0123456789abcd/exec';
+    const { almacen } = disco();
+    const net = red();
+    const reloj = () => 1_000_000;
+    let urlActiva = URL_FAM_A;
+
+    const p = pestana(almacen, net.fetch, reloj, () => urlActiva);
+    p.sesion.recibir(tokenFalsoParaPruebas(reloj() + HORA, SUB_A));
+
+    const loteFamA = await construirLote(p.repo, (repo) =>
+      repo.saveVaccine(CTX, {
+        id: 'vac-fam-A',
+        memberId: 'p1',
+        vaccineName: 'Influenza',
+        dateApplied: '2026-09-25',
+        doseNumber: 1,
+        status: 'COMPLETED',
+      } as Parameters<RepositorioBackend['saveVaccine']>[1]),
+    );
+    await p.encolarDe(SUB_A, loteFamA, URL_FAM_A);
+
+    // El mismo usuario cambia a Familia B cuando vuelve la conexión
+    urlActiva = URL_FAM_B;
+    net.estado.enLinea = true;
+    const informeEnB = await p.despachador.vaciar();
+    expect(net.recibidos).toEqual([]);
+    expect(informeEnB.retenidos).toBe(1);
+    expect(informeEnB.quedanPropios).toBe(0);
+
+    // Cuando vuelve a Familia A, el lote sale exclusivamente hacia URL_FAM_A
+    urlActiva = URL_FAM_A;
+    await p.despachador.vaciar();
+    expect(net.recibidos).toHaveLength(1);
+    expect(net.recibidos[0].url).toBe(URL_FAM_A);
+    expect(net.recibidos[0].mutaciones).toEqual(loteFamA);
+    expect(p.cola.longitud).toBe(0);
+    p.desconectar();
   });
 });

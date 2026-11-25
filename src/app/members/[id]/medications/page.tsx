@@ -34,6 +34,7 @@ import {
   CalendarClock
 } from 'lucide-react';
 import { MedicationPrescription, MedicationDoseReminder, DoseReminderStatus, PrescriptionStatus, FrequencyType, QuantityUnit } from '@/domain/models';
+import { documentoTieneContenidoAbrible } from '@/lib/documentosProxy';
 
 const frequencyLabelMap: Record<FrequencyType, string> = {
   ONCE_DAILY: 'Una vez al día (08:00)',
@@ -66,10 +67,11 @@ export default function MedicationsPage() {
     deleteMedicationPrescription,
     markDoseReminder,
     editarPautaMedicacion,
+    abrirDocumento,
     isLoading,
-    calendarSyncEnabled,
-    calendarStatus
+    capacidades,
   } = useApp();
+  const puedeEscribir = capacidades.puedeEscribirClinico;
   const confirmar = useConfirmacion();
   const avisar = useAviso();
 
@@ -92,11 +94,9 @@ export default function MedicationsPage() {
   const [prescribedBy, setPrescribedBy] = useState('');
   const [documentId, setDocumentId] = useState('');
   const [startDate, setStartDate] = useState(new Date().toISOString().split('T')[0]);
-  const [syncToCalendarInput, setSyncToCalendarInput] = useState(true);
 
   // Warnings confirmations
   const [durationConfirmed, setDurationConfirmed] = useState(false);
-  const [calendarExcessConfirmed, setCalendarExcessConfirmed] = useState(false);
 
   useEffect(() => {
     if (!isLoading && !user) {
@@ -165,7 +165,6 @@ export default function MedicationsPage() {
 
   const estimatedDoses = calculateEstimatedDoses();
   const showDurationWarning = durationDays > 180;
-  const showCalendarWarning = syncToCalendarInput && estimatedDoses > 20;
 
   const handleAddTime = () => {
     if (!newTimeInput) return;
@@ -186,17 +185,6 @@ export default function MedicationsPage() {
     if (showDurationWarning && !durationConfirmed) {
       avisar('Por favor confirma la advertencia de duración de tratamiento mayor a 180 días.');
       return;
-    }
-
-    if (showCalendarWarning && !calendarExcessConfirmed) {
-      const proceed = await confirmar({
-        titulo: 'Sincronizar muchos eventos',
-        descripcion: `Se crearán ${estimatedDoses} eventos en tu Google Calendar. Puede tardar unos instantes y llenará tu agenda de recordatorios de toma.`,
-        etiquetaConfirmar: 'Crear los eventos',
-        tono: 'primario',
-      });
-      if (!proceed) return;
-      setCalendarExcessConfirmed(true);
     }
 
     // Calculate endDate: startDate + durationDays
@@ -235,9 +223,7 @@ export default function MedicationsPage() {
     setPrescribedBy('');
     setDocumentId('');
     setStartDate(new Date().toISOString().split('T')[0]);
-    setSyncToCalendarInput(true);
     setDurationConfirmed(false);
-    setCalendarExcessConfirmed(false);
     setShowAddForm(false);
   };
 
@@ -292,17 +278,19 @@ export default function MedicationsPage() {
   );
 
   return (
-    <div className="flex flex-col gap-6 select-none pb-12">
+    <div className="flex flex-col gap-6 pb-12">
       {/* Navigation Header */}
-      <section className="flex justify-end items-center">
-        <button
-          onClick={() => setShowAddForm(true)}
-          className="flex items-center gap-2 bg-teal-700 hover:bg-teal-800 active:bg-teal-900 text-white font-extrabold text-xs px-4 py-2.5 rounded-xl shadow-md active:translate-y-0.5 transition-all duration-200"
-        >
-          <Plus className="h-4 w-4" />
-          <span>Registrar Medicamento</span>
-        </button>
-      </section>
+      {puedeEscribir && (
+        <section className="flex justify-end items-center">
+          <button
+            onClick={() => setShowAddForm(true)}
+            className="flex items-center gap-2 bg-teal-700 hover:bg-teal-800 active:bg-teal-900 text-white font-extrabold text-sm px-4 py-2.5 rounded-xl shadow-md active:translate-y-0.5 transition-all duration-200"
+          >
+            <Plus className="h-4 w-4" />
+            <span>Registrar Medicamento</span>
+          </button>
+        </section>
+      )}
 
       {/* Header Info & Medical Disclaimer */}
       <section className="flex flex-col gap-4">
@@ -366,37 +354,41 @@ export default function MedicationsPage() {
 
                 {/* Dose Actions */}
                 {dose.status === 'PENDING' ? (
-                  <div className="flex items-center gap-1.5 self-end sm:self-auto">
-                    <button
-                      onClick={() => markDoseReminder(dose.id, 'TAKEN')}
-                      className="px-3.5 h-8.5 bg-teal-700 hover:bg-teal-800 text-white text-[10px] font-extrabold rounded-lg shadow-sm shadow-teal-600/10 active:translate-y-0.5 transition-all duration-150"
-                    >
-                      Tomar
-                    </button>
-                    <button
-                      onClick={() => markDoseReminder(dose.id, 'SKIPPED')}
-                      className="px-3.5 h-8.5 bg-slate-100 hover:bg-slate-200 text-slate-600 text-[10px] font-extrabold rounded-lg transition-all duration-150"
-                    >
-                      Omitir
-                    </button>
-                    <button
-                      onClick={() => markDoseReminder(dose.id, 'MISSED')}
-                      className="px-3.5 h-8.5 bg-rose-50 hover:bg-rose-100 text-rose-700 text-[10px] font-extrabold rounded-lg border border-rose-200/40 transition-all duration-150"
-                    >
-                      No Tomar
-                    </button>
-                  </div>
+                  puedeEscribir ? (
+                    <div className="flex items-center gap-1.5 self-end sm:self-auto">
+                      <button
+                        onClick={() => markDoseReminder(dose.id, 'TAKEN')}
+                        className="px-3.5 h-9 bg-teal-700 hover:bg-teal-800 text-white text-xs font-extrabold rounded-lg shadow-sm shadow-teal-600/10 active:translate-y-0.5 transition-all duration-150"
+                      >
+                        Tomar
+                      </button>
+                      <button
+                        onClick={() => markDoseReminder(dose.id, 'SKIPPED')}
+                        className="px-3.5 h-9 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-extrabold rounded-lg transition-all duration-150"
+                      >
+                        Omitir
+                      </button>
+                      <button
+                        onClick={() => markDoseReminder(dose.id, 'MISSED')}
+                        className="px-3.5 h-9 bg-rose-50 hover:bg-rose-100 text-rose-800 text-xs font-extrabold rounded-lg border border-rose-200 transition-all duration-150"
+                      >
+                        No Tomar
+                      </button>
+                    </div>
+                  ) : null
                 ) : (
-                  <div className="flex items-center gap-2 text-xs font-semibold text-slate-500 self-end sm:self-auto leading-none">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-slate-600 self-end sm:self-auto leading-none">
                     {dose.takenAt && (
                       <span>Registrado: {new Date(dose.takenAt).toLocaleTimeString('es-CO', { hour: '2-digit', minute: '2-digit' })}</span>
                     )}
-                    <button
-                      onClick={() => markDoseReminder(dose.id, 'PENDING')}
-                      className="text-[10px] text-teal-700 hover:underline font-bold"
-                    >
-                      Cambiar
-                    </button>
+                    {puedeEscribir && (
+                      <button
+                        onClick={() => markDoseReminder(dose.id, 'PENDING')}
+                        className="text-xs text-teal-800 hover:underline font-bold"
+                      >
+                        Cambiar
+                      </button>
+                    )}
                   </div>
                 )}
               </div>
@@ -443,7 +435,7 @@ export default function MedicationsPage() {
               icono={Activity}
               titulo="No hay medicamentos activos"
               descripcion="Registra tus prescripciones para calcular automáticamente tus tomas y recibir alertas de recordatorio."
-              accion={{ tipo: 'boton', etiqueta: 'Registrar medicamento', onClick: () => setShowAddForm(true) }}
+              accion={puedeEscribir ? { tipo: 'boton', etiqueta: 'Registrar medicamento', onClick: () => setShowAddForm(true) } : undefined}
             />
           ) : (
             activePrescriptions.map((prescription) => {
@@ -464,7 +456,7 @@ export default function MedicationsPage() {
                         <p className="text-[10px] text-slate-500 font-bold mb-1">
                           {prescription.dose} · {frequencyLabelMap[prescription.frequencyType]}
                         </p>
-                        <span className="text-[9px] font-extrabold bg-slate-50 border border-slate-200 px-2 py-0.5 rounded text-slate-500 uppercase leading-none">
+                        <span className="text-xs font-extrabold bg-slate-50 border border-slate-200 px-2 py-0.5 rounded text-slate-700 uppercase leading-none">
                           Fórmula: {prescription.quantity} {prescription.quantityUnit === 'tablets' ? 'Pastillas' : prescription.quantityUnit === 'capsules' ? 'Cápsulas' : prescription.quantityUnit === 'ml' ? 'Mililitros' : 'Unidades'}
                         </span>
                       </div>
@@ -472,11 +464,11 @@ export default function MedicationsPage() {
                     {getStatusBadge(prescription.status)}
                   </div>
 
-                  <hr className="border-slate-50" />
+                  <hr className="border-slate-100" />
 
                   {/* Progress Indicator */}
                   <div className="flex flex-col gap-2">
-                    <div className="flex justify-between text-[11px] font-bold text-slate-500">
+                    <div className="flex justify-between text-xs font-bold text-slate-600">
                       <span>Progreso de tomas</span>
                       <span>{stats.percent}% ({stats.taken} de {stats.total} tomas)</span>
                     </div>
@@ -486,103 +478,104 @@ export default function MedicationsPage() {
                         style={{ width: `${stats.percent}%` }}
                       />
                     </div>
-                    <div className="grid grid-cols-4 text-center text-[9px] font-extrabold text-slate-500 gap-1.5 mt-0.5">
+                    <div className="grid grid-cols-2 sm:grid-cols-4 text-center text-xs font-extrabold text-slate-700 gap-1.5 mt-0.5">
                       <div className="bg-slate-50 py-1 rounded">PENDIENTE: {stats.pending}</div>
-                      <div className="bg-teal-50 text-teal-700 py-1 rounded">TOMADO: {stats.taken}</div>
-                      <div className="bg-slate-100 text-slate-500 py-1 rounded">OMITIDO: {stats.skipped}</div>
-                      <div className="bg-rose-50 text-rose-700 py-1 rounded">VENCIDO: {stats.missed}</div>
+                      <div className="bg-teal-50 text-teal-800 py-1 rounded">TOMADO: {stats.taken}</div>
+                      <div className="bg-slate-100 text-slate-700 py-1 rounded">OMITIDO: {stats.skipped}</div>
+                      <div className="bg-rose-50 text-rose-800 py-1 rounded">VENCIDO: {stats.missed}</div>
                     </div>
                   </div>
 
                   {/* Additional details */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs text-slate-500 font-semibold">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm text-slate-700 font-semibold">
                     <div>
-                      <span className="text-[9px] font-extrabold text-slate-500 block uppercase leading-none mb-1">Duración</span>
+                      <span className="text-xs font-extrabold text-slate-600 block uppercase leading-none mb-1">Duración</span>
                       <span>{prescription.durationDays} días ({new Date(prescription.startDate).toLocaleDateString('es-CO')} al {new Date(prescription.endDate).toLocaleDateString('es-CO')})</span>
                     </div>
                     {prescription.prescribedBy && (
                       <div>
-                        <span className="text-[9px] font-extrabold text-slate-500 block uppercase leading-none mb-1">Médico que formuló</span>
+                        <span className="text-xs font-extrabold text-slate-600 block uppercase leading-none mb-1">Médico que formuló</span>
                         <span>{prescription.prescribedBy}</span>
                       </div>
                     )}
                   </div>
 
                   {prescription.instructions && (
-                    <div className="p-3 bg-slate-50/50 rounded-xl">
-                      <span className="text-[9px] text-slate-500 font-extrabold block leading-none mb-1 uppercase">Instrucciones de Toma</span>
-                      <p className="text-xs text-slate-500 italic">{prescription.instructions}</p>
+                    <div className="p-3 bg-slate-50 rounded-xl">
+                      <span className="text-xs text-slate-600 font-extrabold block leading-none mb-1 uppercase">Instrucciones de Toma</span>
+                      <p className="text-sm text-slate-700 italic">{prescription.instructions}</p>
                     </div>
                   )}
 
                   {/* Connected support file */}
                   {document && (
-                    <div className="bg-slate-50/30 p-3 rounded-2xl border border-slate-100/50 flex items-center justify-between gap-3">
+                    <div className="bg-slate-50/50 p-3 rounded-2xl border border-slate-200/70 flex items-center justify-between gap-3">
                       <div className="flex items-center gap-2">
                         <FileText className="h-4 w-4 text-teal-700" />
-                        <span className="text-xs font-bold text-slate-700 truncate max-w-xs">{document.fileName}</span>
+                        <span className="text-xs font-bold text-slate-800 truncate max-w-xs">{document.fileName}</span>
                       </div>
-                      {document.driveUrl && (
-                        <a 
-                          href={document.driveUrl}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="text-[10px] text-teal-700 hover:underline font-extrabold flex items-center gap-0.5 shrink-0"
+                      {documentoTieneContenidoAbrible(document) && (
+                        <button
+                          type="button"
+                          onClick={() => void abrirDocumento(document)}
+                          className="text-xs text-teal-800 hover:underline font-extrabold flex items-center gap-1 shrink-0"
                         >
                           <span>Ver soporte</span>
-                          <ExternalLink className="h-3 w-3" />
-                        </a>
+                          <ExternalLink className="h-3.5 w-3.5" />
+                        </button>
                       )}
                     </div>
                   )}
 
                   {/* Calendar Integration status */}
                   {prescription.googleCalendarEventId && (
-                    <div className="flex items-center gap-1.5 text-[9px] font-bold text-teal-700 bg-teal-50/30 p-2 rounded-lg border border-teal-600/10">
-                      <Calendar className="h-3.5 w-3.5" />
+                    <div className="flex items-center gap-1.5 text-xs font-bold text-teal-800 bg-teal-50/50 p-2.5 rounded-lg border border-teal-200">
+                      <Calendar className="h-4 w-4" />
                       <span>Sincronizado con Google Calendar como eventos individuales</span>
                     </div>
                   )}
 
                   {/* Actions row */}
-                  <div className="flex gap-2 justify-end mt-1">
-                    <button
-                      onClick={() => setPautaEnEdicion(prescription.id)}
-                      className="px-3.5 h-8.5 text-[10px] font-extrabold text-slate-700 bg-slate-100 border border-slate-200 hover:bg-slate-200 rounded-xl transition-colors flex items-center gap-1"
-                    >
-                      <CalendarClock className="h-3.5 w-3.5" />
-                      Editar pauta
-                    </button>
-                    <button
-                      onClick={() => updateMedicationPrescription(prescription.id, { status: 'SUSPENDED' })}
-                      className="px-3.5 h-8.5 text-[10px] font-extrabold text-amber-700 bg-amber-50 border border-amber-600/10 hover:bg-amber-100 rounded-xl transition-colors flex items-center gap-1"
-                    >
-                      <Ban className="h-3.5 w-3.5" />
-                      Suspender
-                    </button>
-                    <button
-                      onClick={() => updateMedicationPrescription(prescription.id, { status: 'COMPLETED' })}
-                      className="px-3.5 h-8.5 text-[10px] font-extrabold text-teal-700 bg-teal-50 border border-teal-600/10 hover:bg-teal-100 rounded-xl transition-colors flex items-center gap-1"
-                    >
-                      <CheckCircle className="h-3.5 w-3.5" />
-                      Marcar Finalizado
-                    </button>
-                    <button
-                      onClick={async () => {
-                        const aceptado = await confirmar({
-                          titulo: 'Eliminar medicamento',
-                          descripcion: `Se eliminará «${prescription.name}» junto con todos sus recordatorios de toma. Esta acción no se puede deshacer.`,
-                          etiquetaConfirmar: 'Eliminar definitivamente',
-                          tono: 'peligro',
-                        });
-                        if (aceptado) deleteMedicationPrescription(prescription.id);
-                      }}
-                      className="px-3.5 h-8.5 text-[10px] font-extrabold text-rose-700 bg-rose-50 border border-rose-100 hover:bg-rose-100 rounded-xl transition-colors flex items-center gap-1"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                      Eliminar
-                    </button>
-                  </div>
+                  {puedeEscribir && (
+                    <div className="flex flex-wrap gap-2 justify-end mt-1">
+                      <button
+                        onClick={() => setPautaEnEdicion(prescription.id)}
+                        className="px-3.5 h-9 text-xs font-extrabold text-slate-700 bg-slate-100 border border-slate-200 hover:bg-slate-200 rounded-xl transition-colors flex items-center gap-1"
+                      >
+                        <CalendarClock className="h-3.5 w-3.5" />
+                        Editar pauta
+                      </button>
+                      <button
+                        onClick={() => updateMedicationPrescription(prescription.id, { status: 'SUSPENDED' })}
+                        className="px-3.5 h-9 text-xs font-extrabold text-amber-800 bg-amber-50 border border-amber-200 hover:bg-amber-100 rounded-xl transition-colors flex items-center gap-1"
+                      >
+                        <Ban className="h-3.5 w-3.5" />
+                        Suspender
+                      </button>
+                      <button
+                        onClick={() => updateMedicationPrescription(prescription.id, { status: 'COMPLETED' })}
+                        className="px-3.5 h-9 text-xs font-extrabold text-teal-800 bg-teal-50 border border-teal-200 hover:bg-teal-100 rounded-xl transition-colors flex items-center gap-1"
+                      >
+                        <CheckCircle className="h-3.5 w-3.5" />
+                        Marcar Finalizado
+                      </button>
+                      <button
+                        onClick={async () => {
+                          const aceptado = await confirmar({
+                            titulo: 'Eliminar medicamento',
+                            descripcion: `Se eliminará «${prescription.name}» junto con todos sus recordatorios de toma. Esta acción no se puede deshacer.`,
+                            etiquetaConfirmar: 'Eliminar definitivamente',
+                            tono: 'peligro',
+                          });
+                          if (aceptado) deleteMedicationPrescription(prescription.id);
+                        }}
+                        className="px-3.5 h-9 text-xs font-extrabold text-rose-800 bg-rose-50 border border-rose-200 hover:bg-rose-100 rounded-xl transition-colors flex items-center gap-1"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        Eliminar
+                      </button>
+                    </div>
+                  )}
                 </div>
               );
             })
@@ -619,42 +612,44 @@ export default function MedicationsPage() {
 
                   <hr className="border-slate-200/50" />
 
-                  <div className="grid grid-cols-2 gap-3 text-xs text-slate-500 font-semibold">
+                  <div className="grid grid-cols-2 gap-3 text-xs text-slate-600 font-semibold">
                     <div>
-                      <span className="text-[9px] font-extrabold text-slate-500 block uppercase leading-none mb-1">Duración</span>
+                      <span className="text-xs font-extrabold text-slate-600 block uppercase leading-none mb-1">Duración</span>
                       <span>{prescription.durationDays} días ({new Date(prescription.startDate).toLocaleDateString('es-CO')} al {new Date(prescription.endDate).toLocaleDateString('es-CO')})</span>
                     </div>
                     <div>
-                      <span className="text-[9px] font-extrabold text-slate-500 block uppercase leading-none mb-1">Tomas logradas</span>
+                      <span className="text-xs font-extrabold text-slate-600 block uppercase leading-none mb-1">Tomas logradas</span>
                       <span>{stats.taken} de {stats.total} ({stats.percent}%)</span>
                     </div>
                   </div>
 
                   {/* Actions row */}
-                  <div className="flex gap-2 justify-end mt-1">
-                    <button
-                      onClick={() => updateMedicationPrescription(prescription.id, { status: 'ACTIVE' })}
-                      className="px-3.5 h-8.5 text-[10px] font-extrabold text-teal-700 bg-teal-50 border border-teal-600/10 hover:bg-teal-100 rounded-xl transition-colors flex items-center gap-1"
-                    >
-                      <TrendingUp className="h-3.5 w-3.5" />
-                      Reactivar Tratamiento
-                    </button>
-                    <button
-                      onClick={async () => {
-                        const aceptado = await confirmar({
-                          titulo: 'Eliminar registro del historial',
-                          descripcion: `Se eliminará el registro de «${prescription.name}» del historial clínico. Esta acción no se puede deshacer.`,
-                          etiquetaConfirmar: 'Eliminar definitivamente',
-                          tono: 'peligro',
-                        });
-                        if (aceptado) deleteMedicationPrescription(prescription.id);
-                      }}
-                      className="px-3.5 h-8.5 text-[10px] font-extrabold text-rose-700 bg-rose-50 border border-rose-100 hover:bg-rose-100 rounded-xl transition-colors flex items-center gap-1"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                      Eliminar
-                    </button>
-                  </div>
+                  {puedeEscribir && (
+                    <div className="flex gap-2 justify-end mt-1">
+                      <button
+                        onClick={() => updateMedicationPrescription(prescription.id, { status: 'ACTIVE' })}
+                        className="px-3.5 h-9 text-xs font-extrabold text-teal-800 bg-teal-50 border border-teal-200 hover:bg-teal-100 rounded-xl transition-colors flex items-center gap-1"
+                      >
+                        <TrendingUp className="h-3.5 w-3.5" />
+                        Reactivar Tratamiento
+                      </button>
+                      <button
+                        onClick={async () => {
+                          const aceptado = await confirmar({
+                            titulo: 'Eliminar registro del historial',
+                            descripcion: `Se eliminará el registro de «${prescription.name}» del historial clínico. Esta acción no se puede deshacer.`,
+                            etiquetaConfirmar: 'Eliminar definitivamente',
+                            tono: 'peligro',
+                          });
+                          if (aceptado) deleteMedicationPrescription(prescription.id);
+                        }}
+                        className="px-3.5 h-9 text-xs font-extrabold text-rose-800 bg-rose-50 border border-rose-200 hover:bg-rose-100 rounded-xl transition-colors flex items-center gap-1"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        Eliminar
+                      </button>
+                    </div>
+                  )}
                 </div>
               );
             })
@@ -798,7 +793,7 @@ export default function MedicationsPage() {
                 onChange={(e) => setFrequencyIntervalHours(parseInt(e.target.value, 10) || 8)}
                 className="h-10 px-3 bg-white border border-slate-200 focus:border-teal-500 focus:ring-2 focus:ring-teal-500/10 rounded-lg text-xs font-semibold text-slate-900 outline-none transition-colors"
               />
-              <span className="text-[9px] font-bold text-slate-500 leading-normal">
+              <span className="text-xs font-bold text-slate-600 leading-normal">
                 Se generará una toma cada {frequencyIntervalHours} horas empezando desde las 08:00 del primer día.
               </span>
             </div>
@@ -888,22 +883,6 @@ export default function MedicationsPage() {
             </div>
           </div>
 
-          {/* Google Calendar sync toggle */}
-          {calendarSyncEnabled && (
-            <div className="flex items-center gap-2 p-2.5 bg-slate-50 rounded-xl border border-slate-100">
-              <input
-                type="checkbox"
-                id="syncToCalendarInput"
-                checked={syncToCalendarInput}
-                onChange={(e) => setSyncToCalendarInput(e.target.checked)}
-                className="h-4.5 w-4.5 text-teal-700 border-slate-300 focus:ring-teal-500 rounded cursor-pointer"
-              />
-              <label htmlFor="syncToCalendarInput" className="text-xs font-bold text-slate-700 cursor-pointer">
-                Sincronizar tomas individuales con Google Calendar
-              </label>
-            </div>
-          )}
-
           {/* Total generated doses count status */}
           <div className="text-[11px] font-bold text-slate-500">
             Se generarán <span className="text-teal-700 font-extrabold">{estimatedDoses}</span> recordatorios de toma.
@@ -919,7 +898,7 @@ export default function MedicationsPage() {
               <p className="text-[11px] text-rose-700 leading-normal">
                 Crear recordatorios para un tratamiento de más de 180 días generará una cantidad masiva de eventos ({estimatedDoses} tomas) y puede sobrecargar la base de datos de la aplicación.
               </p>
-              <label className="flex items-center gap-2 font-black cursor-pointer text-slate-700 select-none bg-white p-2 rounded-lg border border-rose-100/50">
+              <label className="flex items-center gap-2 font-black cursor-pointer text-slate-700 bg-white p-2 rounded-lg border border-rose-100/50">
                 <input
                   type="checkbox"
                   checked={durationConfirmed}
@@ -928,18 +907,6 @@ export default function MedicationsPage() {
                 />
                 <span>Confirmo que deseo continuar con {durationDays} días</span>
               </label>
-            </div>
-          )}
-
-          {showCalendarWarning && (
-            <div className="bg-amber-50 border border-amber-200 p-4.5 rounded-2xl flex flex-col gap-2 text-xs text-amber-800">
-              <div className="flex gap-2 items-center">
-                <AlertCircle className="h-5 w-5 text-amber-700 shrink-0" />
-                <h5 className="font-extrabold">Sincronización Mayor a 20 Eventos</h5>
-              </div>
-              <p className="text-[11px] text-amber-700 leading-normal">
-                Se van a crear {estimatedDoses} eventos en tu Google Calendar. Te recomendamos desactivar la sincronización de calendario si no quieres saturar tu agenda de actividades diarias.
-              </p>
             </div>
           )}
 

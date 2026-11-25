@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { CLAVE_COLA, ColaDuradera, leerCola, paraEnviar, type AlmacenCola } from './colaDuradera';
+import { CLAVE_COLA, CLAVE_COLA_LEGADA, ColaDuradera, leerCola, paraEnviar, type AlmacenCola } from './colaDuradera';
 import type { Mutacion } from './transporteBackend';
 
 /**
@@ -43,14 +43,15 @@ const reloj = () => new Date(Date.UTC(2026, 8, 25, 10, 0, n++)).toISOString();
 const nueva = (almacen: AlmacenCola) => new ColaDuradera(almacen, { ahora: reloj, generarId: () => `l${n}` });
 
 describe('guarda en JSON, antes de enviar', () => {
-  it('encolar escribe el lote en el almacén en el acto', () => {
+  it('encolar escribe el lote en el almacén en el acto bajo pate:cola:v3', () => {
     const { almacen, datos } = almacenFalso();
     const cola = nueva(almacen);
-    cola.encolar([CITA], 'A');
+    cola.encolar([CITA], 'A', 'FAM_1');
 
     const guardado = JSON.parse(datos.get(CLAVE_COLA)!);
-    expect(guardado.version).toBe(2);
+    expect(guardado.version).toBe(3);
     expect(guardado.lotes).toHaveLength(1);
+    expect(guardado.lotes[0].backend).toBe('FAM_1');
   });
 
   it('cada lote lleva marca de tiempo, y cada mutación entidad, acción y carga', () => {
@@ -170,12 +171,13 @@ describe('descartar', () => {
   });
 });
 
-describe('Bloque I · cada lote sabe de qué cuenta es', () => {
-  it('guarda la huella de la cuenta y la sal, nunca el identificador', () => {
+describe('Bloque I + Fase 3 · cada lote sabe de qué cuenta y de qué familia (backend) es', () => {
+  it('guarda la huella de la cuenta, la del backend y la sal, nunca identificadores en claro', () => {
     const { almacen, datos } = almacenFalso();
-    nueva(almacen).encolar([CITA], 'huella-de-A');
+    nueva(almacen).encolar([CITA], 'huella-de-A', 'huella-de-familia-1');
     const guardado = JSON.parse(datos.get(CLAVE_COLA)!);
     expect(guardado.lotes[0].cuenta).toBe('huella-de-A');
+    expect(guardado.lotes[0].backend).toBe('huella-de-familia-1');
     expect(guardado.sal).toMatch(/^[0-9a-f]{32}$/);
   });
 
@@ -183,56 +185,74 @@ describe('Bloque I · cada lote sabe de qué cuenta es', () => {
     const { almacen } = almacenFalso();
     const antes = nueva(almacen);
     const sal = antes.sal;
-    antes.encolar([CITA], 'A');
+    antes.encolar([CITA], 'A', 'FAM_1');
     expect(nueva(almacen).sal).toBe(sal);
   });
 
-  it('separa los lotes por cuenta, y dentro de cada una conserva el orden', () => {
+  it('separa los lotes por (cuenta, backend): el mismo sub en dos familias jamás cruza lotes', () => {
     const { almacen } = almacenFalso();
     const cola = nueva(almacen);
-    const a1 = cola.encolar([CITA], 'A')!;
-    const b1 = cola.encolar([CITA], 'B')!;
-    const a2 = cola.encolar([BAJA], 'A')!;
-    expect(cola.primeroDe('A')!.id).toBe(a1.id);
-    expect(cola.primeroDe('B')!.id).toBe(b1.id);
-    expect(cola.longitudDe('A')).toBe(2);
-    expect(cola.longitudDe('B')).toBe(1);
-    cola.quitar(a1.id);
-    expect(cola.primeroDe('A')!.id).toBe(a2.id);
-    expect(cola.primeroDe('C')).toBeNull();
+    const aFam1 = cola.encolar([CITA], 'A', 'FAM_1')!;
+    const aFam2 = cola.encolar([BAJA], 'A', 'FAM_2')!;
+    const bFam1 = cola.encolar([CITA], 'B', 'FAM_1')!;
+    const aFam1Segundo = cola.encolar([BAJA], 'A', 'FAM_1')!;
+
+    expect(cola.primeroDe('A', 'FAM_1')!.id).toBe(aFam1.id);
+    expect(cola.primeroDe('A', 'FAM_2')!.id).toBe(aFam2.id);
+    expect(cola.primeroDe('B', 'FAM_1')!.id).toBe(bFam1.id);
+    expect(cola.longitudDe('A', 'FAM_1')).toBe(2);
+    expect(cola.longitudDe('A', 'FAM_2')).toBe(1);
+    expect(cola.longitudDe('B', 'FAM_2')).toBe(0);
+
+    cola.quitar(aFam1.id);
+    expect(cola.primeroDe('A', 'FAM_1')!.id).toBe(aFam1Segundo.id);
+    expect(cola.primeroDe('C', 'FAM_1')).toBeNull();
+    expect(cola.primeroDe('A', '')).toBeNull();
   });
 });
 
-describe('Bloque I · la cola v1, sin dueño, se migra sin perder nada', () => {
+describe('Bloque I + Fase 3 · migración transparente de pate:cola:v1 (formatos v1 y v2) a v3', () => {
   const V1 = JSON.stringify({
     version: 1,
-    lotes: [{ id: 'viejo', creadoEn: '2026-09-25T10:00:00.000Z', mutaciones: [{ tabla: 'CITAS', accion: 'ESCRIBIR', fila: { id: 'c1' } }] }],
+    lotes: [{ id: 'viejo-v1', creadoEn: '2026-09-25T10:00:00.000Z', mutaciones: [{ tabla: 'CITAS', accion: 'ESCRIBIR', fila: { id: 'c1' } }] }],
+  });
+  const V2 = JSON.stringify({
+    version: 2,
+    sal: '0123456789abcdef0123456789abcdef',
+    lotes: [{ id: 'viejo-v2', cuenta: 'A', creadoEn: '2026-09-25T10:00:00.000Z', mutaciones: [{ tabla: 'CITAS', accion: 'ESCRIBIR', fila: { id: 'c2' } }] }],
   });
 
-  it('los lotes v1 se leen, sin dueño', () => {
-    const { almacen } = almacenFalso({ [CLAVE_COLA]: V1 });
+  it('los lotes v1 en pate:cola:v1 se migran a pate:cola:v3, sin dueño y retenidos hasta atribución', () => {
+    const { almacen, datos } = almacenFalso({ [CLAVE_COLA_LEGADA]: V1 });
     const cola = nueva(almacen);
     expect(cola.longitud).toBe(1);
     expect(cola.lotes()[0].cuenta).toBeNull();
-    // Sin dueño no lo envía nadie.
-    expect(cola.primeroDe('A')).toBeNull();
+    expect(cola.lotes()[0].backend).toBeNull();
+    expect(datos.has(CLAVE_COLA_LEGADA)).toBe(false);
+    expect(datos.has(CLAVE_COLA)).toBe(true);
+    // Sin pareja (cuenta, backend) completa no lo envía nadie.
+    expect(cola.primeroDe('A', 'FAM_1')).toBeNull();
   });
 
-  it('atribuirSinCuenta los asigna a una cuenta y los reescribe como v2', () => {
-    const { almacen, datos } = almacenFalso({ [CLAVE_COLA]: V1 });
+  it('atribuirSinCuenta asigna (cuenta, backend) a lotes v1 y v2 y reescribe como v3', () => {
+    const { almacen, datos } = almacenFalso({ [CLAVE_COLA_LEGADA]: V2 });
     const cola = nueva(almacen);
-    expect(cola.atribuirSinCuenta('A')).toBe(1);
-    expect(cola.primeroDe('A')!.id).toBe('viejo');
+    expect(cola.primeroDe('A', 'FAM_1')).toBeNull(); // aún tenía backend: null
+    expect(cola.atribuirSinCuenta('A', 'FAM_1')).toBe(1);
+    expect(cola.primeroDe('A', 'FAM_1')!.id).toBe('viejo-v2');
+    expect(cola.primeroDe('A', 'FAM_2')).toBeNull();
     const guardado = JSON.parse(datos.get(CLAVE_COLA)!);
-    expect(guardado.version).toBe(2);
+    expect(guardado.version).toBe(3);
     expect(guardado.lotes[0].cuenta).toBe('A');
+    expect(guardado.lotes[0].backend).toBe('FAM_1');
   });
 
-  it('atribuir no toca los lotes que ya tienen dueño', () => {
-    const { almacen } = almacenFalso({ [CLAVE_COLA]: V1 });
+  it('atribuir no toca los lotes que ya tienen otra cuenta u otro backend', () => {
+    const { almacen } = almacenFalso({ [CLAVE_COLA_LEGADA]: V1 });
     const cola = nueva(almacen);
-    cola.encolar([CITA], 'B');
-    expect(cola.atribuirSinCuenta('A')).toBe(1);
-    expect(cola.longitudDe('B')).toBe(1);
+    cola.encolar([CITA], 'B', 'FAM_2');
+    expect(cola.atribuirSinCuenta('A', 'FAM_1')).toBe(1);
+    expect(cola.longitudDe('B', 'FAM_2')).toBe(1);
+    expect(cola.longitudDe('A', 'FAM_1')).toBe(1);
   });
 });

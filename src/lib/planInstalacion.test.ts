@@ -4,20 +4,35 @@ import { join } from 'node:path';
 import {
   CARPETA_RAIZ,
   CLAVE_ID_HOJA,
+  CLAVE_ULTIMO_RESPALDO,
   DISPARADORES,
   DIAS_RETENCION_TEMPORAL,
   FUNCION_MENU_SIMPLE,
   LIMITE_EJECUCION_MS,
+  MARGEN_CUOTA_CORREO_DIARIO,
+  MAX_RESPALDOS_AUTOMATICOS,
   SEMILLA_CATALOGO_VACUNAS,
   SEMILLA_DOMINIOS,
   SUBCARPETAS,
   UMBRAL_ALERTA_MS,
+  URL_APP_PATE,
+  archivosTemporalesVencidos,
   carpetasQueFaltan,
+  construirRespaldoRestaurable,
+  debeCrearRespaldoSemanal,
   encabezadosDe,
+  esNombreRespaldoAutomatico,
+  esOrigenPwaValido,
+  fechaIsoDia,
   filasCatalogoVacunas,
   filasDominios,
+  htmlConexion,
+  nombreArchivoRespaldo,
   pestanasQueFaltan,
   planDeDisparadores,
+  puedeEnviarCorreoRutinario,
+  respaldosExcedentesABorrar,
+  urlPwaEfectiva,
   veredictoDuracion,
 } from './planInstalacion';
 import { NOMBRES_PESTANAS, pestanaPorNombre } from './esquemaHoja';
@@ -249,9 +264,159 @@ describe('el Instalacion.gs generado', () => {
       'function filasDominios',
       'function filasCatalogoVacunas',
       'function veredictoDuracion',
+      'function urlPwaEfectiva',
+      'function archivosTemporalesVencidos',
+      'function debeCrearRespaldoSemanal',
+      'function construirRespaldoRestaurable',
+      'function respaldosExcedentesABorrar',
+      'function puedeEnviarCorreoRutinario',
     ]) {
       expect(gs, fn).toContain(fn);
     }
     expect(gs).toContain(`var CLAVE_ID_HOJA = '${CLAVE_ID_HOJA}'`);
+    expect(gs).toContain(`var CLAVE_ULTIMO_RESPALDO = '${CLAVE_ULTIMO_RESPALDO}'`);
+  });
+});
+
+describe('Fase 5 · URL_PWA dinámica, continuidad tareaDiaria y diálogo de conexión', () => {
+  it('urlPwaEfectiva respeta PropertiesService, luego el origen del cliente y por último el respaldo oficial', () => {
+    expect(esOrigenPwaValido('https://mi-pate.example.invalid/')).toBe(true);
+    expect(esOrigenPwaValido('http://inseguro.example.invalid')).toBe(false);
+    expect(esOrigenPwaValido('https://user@malo.example.invalid')).toBe(false);
+    expect(esOrigenPwaValido('https://mi-pate.example.invalid/ruta')).toBe(false);
+
+    expect(urlPwaEfectiva('https://propia.example.invalid/', 'https://cliente.example.invalid')).toBe(
+      'https://propia.example.invalid',
+    );
+    expect(urlPwaEfectiva('', 'https://cliente.example.invalid/')).toBe('https://cliente.example.invalid');
+    expect(urlPwaEfectiva(null, 'http://no-https.example.invalid')).toBe(URL_APP_PATE);
+  });
+
+  it('archivosTemporalesVencidos selecciona únicamente archivos con más de 7 días de antigüedad', () => {
+    const ahoraMs = Date.parse('2026-11-29T11:00:00Z');
+    const vencidos = archivosTemporalesVencidos(
+      [
+        { id: 'tmp-viejo-1', name: 'borrador-1.pdf', modifiedTime: '2026-11-20T10:00:00Z' },
+        { id: 'tmp-exacto-7d', name: 'limite.pdf', modifiedTime: '2026-11-22T11:00:00Z' },
+        { id: 'tmp-reciente', name: 'hoy.jpg', modifiedTime: '2026-11-28T15:00:00Z' },
+        { id: 'tmp-sin-fecha', name: 'sin-fecha.pdf' },
+        { id: 'tmp-invalido', name: 'roto.pdf', modifiedTime: 'no-es-fecha' },
+      ],
+      ahoraMs,
+    );
+    expect(vencidos).toEqual(['tmp-viejo-1']);
+  });
+
+  it('debeCrearRespaldoSemanal es idempotente el mismo día y dispara en domingo o tras >= 7 días', () => {
+    // 2026-11-29 11:00 UTC = domingo 06:00 en America/Bogota (UTC-5)
+    const domingoMs = Date.parse('2026-11-29T11:00:00Z');
+    expect(fechaIsoDia(domingoMs)).toBe('2026-11-29');
+
+    // Domingo con respaldo previo de hace 3 días -> toca respaldo por domingo
+    expect(debeCrearRespaldoSemanal(domingoMs, '2026-11-26')).toEqual({
+      ejecutar: true,
+      fechaDia: '2026-11-29',
+      motivo: 'DOMINGO',
+    });
+
+    // Reejecución el mismo domingo -> NO duplica (idempotente)
+    expect(debeCrearRespaldoSemanal(domingoMs, '2026-11-29')).toEqual({
+      ejecutar: false,
+      fechaDia: '2026-11-29',
+      motivo: 'YA_HECHO_HOY',
+    });
+
+    // Martes (2026-12-01) con respaldo hace 2 días -> NO toca
+    const martesMs = Date.parse('2026-12-01T11:00:00Z');
+    expect(debeCrearRespaldoSemanal(martesMs, '2026-11-29')).toEqual({
+      ejecutar: false,
+      fechaDia: '2026-12-01',
+      motivo: 'NO_TOCA',
+    });
+
+    // Martes con respaldo hace 7 días -> toca por intervalo vencido
+    expect(debeCrearRespaldoSemanal(martesMs, '2026-11-24')).toEqual({
+      ejecutar: true,
+      fechaDia: '2026-12-01',
+      motivo: 'INTERVALO_VENCIDO',
+    });
+
+    // Primera ejecución (sin fecha previa) -> toca respaldo
+    expect(debeCrearRespaldoSemanal(martesMs, null)).toEqual({
+      ejecutar: true,
+      fechaDia: '2026-12-01',
+      motivo: 'INTERVALO_VENCIDO',
+    });
+  });
+
+  it('construirRespaldoRestaurable incluye metadatos de esquema y excluye token_hash y token_expira de ACCESO', () => {
+    const encAcceso = encabezadosDe('ACCESO')!;
+    const filaTitular = encAcceso.map((col) => {
+      if (col === 'email') return 'titular@example.invalid';
+      if (col === 'rol') return 'TITULAR';
+      if (col === 'token_hash') return 'HASH_SECRETO_QUE_NO_DEBE_SALIR';
+      if (col === 'token_expira') return '2026-12-10T00:00:00Z';
+      return '';
+    });
+
+    const respaldo = construirRespaldoRestaurable({
+      fechaDia: '2026-11-29',
+      creadoEnIso: '2026-11-29T11:00:00.000Z',
+      versionEsquema: 6,
+      versionContrato: 'e8',
+      tablas: {
+        CONFIG: [encabezadosDe('CONFIG')!, ['fam-01', 'Familia Prueba', 'titular@example.invalid', '2026-01-01', 6, 'sucesor@example.invalid']],
+        ACCESO: [encAcceso, filaTitular],
+      },
+    });
+
+    expect(respaldo.formato).toBe('pate-respaldo-v1');
+    expect(respaldo.fecha).toBe('2026-11-29');
+    expect(respaldo.versionEsquema).toBe(6);
+    expect(respaldo.versionContrato).toBe('e8');
+    expect(respaldo.tablas.ACCESO[0]).not.toContain('token_hash');
+    expect(respaldo.tablas.ACCESO[0]).not.toContain('token_expira');
+    expect(JSON.stringify(respaldo)).not.toContain('HASH_SECRETO_QUE_NO_DEBE_SALIR');
+    expect(JSON.stringify(respaldo)).toContain('Familia Prueba');
+  });
+
+  it('respaldosExcedentesABorrar conserva exactamente las últimas 8 copias automáticas e ignora archivos manuales', () => {
+    expect(MAX_RESPALDOS_AUTOMATICOS).toBe(8);
+    expect(esNombreRespaldoAutomatico(nombreArchivoRespaldo('2026-11-29'))).toBe(true);
+    expect(esNombreRespaldoAutomatico('copia-manual-titular.json')).toBe(false);
+
+    const archivos = [
+      { id: 'manual-1', name: 'mi-respaldo-personal.json', modifiedTime: '2025-01-01T00:00:00Z' },
+      ...Array.from({ length: 11 }, (_, idx) => {
+        const dia = String(idx + 1).padStart(2, '0');
+        return {
+          id: `auto-${dia}`,
+          name: `respaldo-2026-11-${dia}.json`,
+          modifiedTime: `2026-11-${dia}T11:00:00Z`,
+        };
+      }),
+    ];
+
+    const aBorrar = respaldosExcedentesABorrar(archivos);
+    expect(aBorrar).toHaveLength(3);
+    expect(aBorrar).toEqual(['auto-03', 'auto-02', 'auto-01']);
+    expect(aBorrar).not.toContain('manual-1');
+  });
+
+  it('puedeEnviarCorreoRutinario conserva siempre un margen mínimo de 10 correos diarios', () => {
+    expect(MARGEN_CUOTA_CORREO_DIARIO).toBe(10);
+    expect(puedeEnviarCorreoRutinario(0)).toBe(false);
+    expect(puedeEnviarCorreoRutinario(9)).toBe(false);
+    expect(puedeEnviarCorreoRutinario(10)).toBe(false);
+    expect(puedeEnviarCorreoRutinario(11)).toBe(true);
+    expect(puedeEnviarCorreoRutinario(85)).toBe(true);
+  });
+
+  it('htmlConexion incluye la guía de Errata E-1 y la advertencia contra «Cualquier usuario con una cuenta de Google»', () => {
+    const html = htmlConexion('https://pate.example.invalid', null);
+    expect(html).toContain('Google no ha verificado esta aplicación');
+    expect(html).toContain('Configuración avanzada');
+    expect(html).toContain('Cualquier usuario');
+    expect(html).toContain('NO elijas «Cualquier usuario con una cuenta de Google»');
   });
 });

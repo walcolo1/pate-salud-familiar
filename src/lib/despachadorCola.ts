@@ -1,21 +1,11 @@
 /**
- * El despachador de la cola duradera (Bloque H)
+ * El despachador de la cola duradera con aislamiento `(cuenta, backend)` — Fase 3
  * ════════════════════════════════════════════════════════════════════════════
  *
- * Vacía la cola **en orden**, un lote detrás de otro. FIFO estricto, y no por
- * prolijidad: la hoja resuelve «la última fila que habla manda», así que si
- * una edición vieja saliera después de una nueva, la pisaría. Por eso un fallo
- * pasajero **detiene** el despacho en vez de saltarse el lote.
- *
- * Qué hace con cada respuesta:
- *
- *   · llegó             → fuera de la cola
- *   · fallo pasajero    → se detiene; el lote y los siguientes esperan
- *     (sin red, cerrojo ocupado, sin hoja registrada, sin credencial)
- *   · rechazo del router → fuera de la cola, y se informa: reintentar un
- *     permiso denegado no lo concede, y bloquearía todo lo de detrás
- *
- * Nunca lanza: lo llaman efectos, oyentes y eventos del navegador.
+ * Vacía la cola en orden FIFO estricto dentro de cada partición `(cuenta, backend)`.
+ * Antes de despachar CADA lote verifica que AMBAS huellas sigan coincidiendo con
+ * la sesión y la familia activas: si el usuario cambia rápido de Familia A a
+ * Familia B, ningún lote pendiente de A se envía jamás contra el backend de B.
  */
 
 import type { ColaDuradera } from './colaDuradera';
@@ -27,14 +17,19 @@ export interface Rechazo {
   codigo: string;
 }
 
+export interface ContextoColaActiva {
+  cuenta: string;
+  backend: string;
+}
+
 export interface InformeDespacho {
   enviados: string[];
   rechazados: Rechazo[];
-  /** Todo lo que queda en la cola, de cualquier cuenta. */
+  /** Todo lo que queda en la cola (de cualquier cuenta o familia). */
   quedan: number;
-  /** Lo que queda de la cuenta activa. */
+  /** Lo que queda específicamente de la pareja `(cuenta, backend)` activa. */
   quedanPropios: number;
-  /** Lotes de otra cuenta, o sin dueño: no se envían con esta credencial. */
+  /** Lotes de otra cuenta, de otra familia o sin destino atribuido. */
   retenidos: number;
   /** El código del fallo pasajero que detuvo el despacho, si lo hubo. */
   detenidoPor?: string;
@@ -42,18 +37,23 @@ export interface InformeDespacho {
 
 export interface DependenciasDespacho {
   cola: ColaDuradera;
-  enviar(mutaciones: Mutacion[]): Promise<void>;
+  enviar(mutaciones: Mutacion[], destino: ContextoColaActiva): Promise<void>;
   /**
-   * Bloque I · la huella de la cuenta de la credencial con la que se va a
-   * enviar, o `null` si no hay credencial. Solo salen los lotes de esa cuenta.
+   * Fase 3 · Devuelve `{ cuenta, backend }` (huellas activas). Si cualquiera
+   * falta (`null`), no se despacha ningún lote.
    */
-  cuentaActiva(): Promise<string | null>;
-  /** Tras cada cambio de tamaño, para el contador de la interfaz. */
+  contextoActivo?: () => Promise<{ cuenta: string | null; backend: string | null } | null>;
+  /**
+   * Compatibilidad con pruebas unitarias de una sola hoja: si no se pasa
+   * `contextoActivo`, se usa `cuentaActiva` junto con `backendActivo` (por
+   * defecto `'BACKEND_UNICO'`).
+   */
+  cuentaActiva?: () => Promise<string | null>;
+  backendActivo?: () => Promise<string | null>;
   alCambiar?(longitud: number): void;
 }
 
-/** Sin hoja o sin credencial no es un rechazo: es «todavía no». */
-const ESPERAS = ['SIN_BACKEND', 'SIN_IDENTIDAD'];
+const ESPERAS = ['SIN_BACKEND', 'SIN_IDENTIDAD', 'CAMBIO_CONTEXTO'];
 
 function clasificar(err: unknown): { pasajero: boolean; codigo: string } {
   const e = err as { codigo?: unknown; reintentable?: unknown } | null;
@@ -74,6 +74,26 @@ export class DespachadorCola {
     return this.enCurso;
   }
 
+  private async resolverContexto(): Promise<
+    { ok: true; ctx: ContextoColaActiva } | { ok: false; motivo: 'SIN_IDENTIDAD' | 'SIN_BACKEND' }
+  > {
+    try {
+      if (this.deps.contextoActivo) {
+        const ctx = await this.deps.contextoActivo();
+        if (!ctx || !ctx.cuenta) return { ok: false, motivo: 'SIN_IDENTIDAD' };
+        if (!ctx.backend) return { ok: false, motivo: 'SIN_BACKEND' };
+        return { ok: true, ctx: { cuenta: ctx.cuenta, backend: ctx.backend } };
+      }
+      const cuenta = this.deps.cuentaActiva ? await this.deps.cuentaActiva() : null;
+      if (!cuenta) return { ok: false, motivo: 'SIN_IDENTIDAD' };
+      const backend = this.deps.backendActivo ? await this.deps.backendActivo() : 'BACKEND_UNICO';
+      if (!backend) return { ok: false, motivo: 'SIN_BACKEND' };
+      return { ok: true, ctx: { cuenta, backend } };
+    } catch {
+      return { ok: false, motivo: 'SIN_IDENTIDAD' };
+    }
+  }
+
   private async pasada(): Promise<InformeDespacho> {
     const { cola } = this.deps;
     const informe: InformeDespacho = {
@@ -85,31 +105,30 @@ export class DespachadorCola {
     };
     if (cola.longitud === 0) return informe;
 
-    /*
-     * Bloque I · solo con la credencial de la cuenta que hizo el cambio.
-     *
-     * Si en este navegador entra otra cuenta —tras un cierre automático, que
-     * conserva la cola—, sus lotes no salen con esta credencial: se quedan
-     * retenidos hasta que su dueña vuelva. Sin credencial no sale nada.
-     */
-    let activa: string | null = null;
-    try {
-      activa = await this.deps.cuentaActiva();
-    } catch {
-      activa = null;
-    }
-    if (!activa) {
-      informe.detenidoPor = 'SIN_IDENTIDAD';
+    const inicial = await this.resolverContexto();
+    if (!inicial.ok) {
+      informe.detenidoPor = inicial.motivo;
       informe.retenidos = cola.longitud;
       return informe;
     }
 
-    // Se vuelve a mirar la cabeza en cada vuelta: lo que se encola mientras
-    // tanto sale en la misma pasada, detrás de lo que ya había. El orden se
-    // respeta dentro de cada cuenta; los lotes de otra no bloquean.
-    for (let lote = cola.primeroDe(activa); lote; lote = cola.primeroDe(activa)) {
+    const { cuenta, backend } = inicial.ctx;
+
+    for (let lote = cola.primeroDe(cuenta, backend); lote; lote = cola.primeroDe(cuenta, backend)) {
+      // Revalidación justo antes de enviar cada lote: si cambió la cuenta o la
+      // familia activa mientras corría el lote previo, se corta de inmediato.
+      const vigente = await this.resolverContexto();
+      if (
+        !vigente.ok ||
+        vigente.ctx.cuenta !== lote.cuenta ||
+        vigente.ctx.backend !== lote.backend
+      ) {
+        informe.detenidoPor = vigente.ok ? 'CAMBIO_CONTEXTO' : vigente.motivo;
+        break;
+      }
+
       try {
-        await this.deps.enviar(paraEnviar(lote));
+        await this.deps.enviar(paraEnviar(lote), vigente.ctx);
         cola.quitar(lote.id);
         informe.enviados.push(lote.id);
       } catch (err) {
@@ -126,25 +145,16 @@ export class DespachadorCola {
     }
 
     informe.quedan = cola.longitud;
-    informe.quedanPropios = cola.longitudDe(activa);
+    informe.quedanPropios = cola.longitudDe(cuenta, backend);
     informe.retenidos = cola.longitud - informe.quedanPropios;
     return informe;
   }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// La unión con el resto: la usan AppContext y la prueba del ciclo de vida
-// ─────────────────────────────────────────────────────────────────────────────
-
-/** Un repositorio que sabe abrir una transacción y enseñar su lote. */
 export interface ConTransaccion<T> {
   transaccion(): T & { lote(): Mutacion[] };
 }
 
-/**
- * Construye el lote de una acción del usuario **sin enviarlo**. Lo que lance
- * aquí —un paciente que falta, algo sin pestaña— no ha tocado la red.
- */
 export async function construirLote<T>(
   repo: ConTransaccion<T>,
   accion: (tx: T) => Promise<unknown>,
@@ -154,7 +164,6 @@ export async function construirLote<T>(
   return tx.lote();
 }
 
-/** El envío de un lote, con la sesión del repositorio. */
 export function enviarConRepositorio(repo: { enviarLote(m: Mutacion[]): Promise<void> }) {
   return (mutaciones: Mutacion[]) => repo.enviarLote(mutaciones);
 }
@@ -168,10 +177,6 @@ export interface Disparadores {
   vaciar(): Promise<unknown>;
 }
 
-/**
- * Cuándo se intenta vaciar: al llegar una credencial —tras un F5 llega segundos
- * después de montar— y al volver la red. Devuelve la desconexión.
- */
 export function conectarDisparadores({ sesion, ventana, vaciar }: Disparadores): () => void {
   const intentar = () => void vaciar();
   const bajaSesion = sesion.alRecibir(intentar);

@@ -248,6 +248,16 @@ export const CACHE_ACCESO_SEGUNDOS = 300;
 /** Propiedad donde vive el contador. La incrementa `mutarAcceso`. */
 export const CLAVE_VERSION_ACCESO = 'ACCESO_VERSION';
 
+/** Prefijo en caché para espaciar la escritura de `ultimo_acceso` y cuidar la cuota. */
+export const PREFIJO_CACHE_ULTIMO_ACCESO = 'ult_acc:';
+
+/** Segundos mínimos entre dos escrituras seguidas de `ultimo_acceso` de la misma cuenta. */
+export const INTERVALO_ULTIMO_ACCESO_SEGUNDOS = 600;
+
+export function claveUltimoAcceso(emailNormalizado: string): string {
+  return PREFIJO_CACHE_ULTIMO_ACCESO + normalizarEmail(emailNormalizado);
+}
+
 /**
  * La clave de caché de un correo, para una versión concreta.
  *
@@ -430,4 +440,137 @@ export function mascotasACargoDesdeFilas(
   return Object.keys(porId).map(function (id) {
     return { id: id, responsableId: porId[id] };
   });
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Validación de alcance y bloqueo de mascota como expediente propio
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** Estado vigente de un paciente en `PACIENTES`, tras colapsar anexos y bajas. */
+export interface PacienteEnHoja {
+  id: string;
+  tipo: 'HUMANO' | 'MASCOTA';
+  activo: boolean;
+}
+
+export const ERRORES_ALCANCE = [
+  'ROL_DESCONOCIDO',
+  'ALCANCE_VACIO',
+  'PACIENTE_INEXISTENTE',
+  'PACIENTE_INACTIVO',
+  'MASCOTA_COMO_PACIENTE_PROPIO',
+] as const;
+export type ErrorAlcance = (typeof ERRORES_ALCANCE)[number];
+
+export interface PeticionAlcance {
+  rol?: unknown;
+  pacientes?: unknown;
+  pacientePropio?: unknown;
+}
+
+export type ResultadoValidacionAlcance =
+  | { ok: true; pacientes: string; pacientePropio: string }
+  | { ok: false; error: ErrorAlcance };
+
+/**
+ * Colapsa las filas de `PACIENTES` (hoja de solo-anexar) para saber quién
+ * existe hoy, de qué especie es y si sigue activo.
+ */
+export function pacientesDesdeFilas(
+  filas: readonly unknown[][],
+  encabezados?: readonly string[],
+): Record<string, PacienteEnHoja> {
+  const cols = encabezados ?? encabezadosDe('PACIENTES') ?? [];
+  const iId = cols.indexOf('id');
+  const iTipo = cols.indexOf('tipo');
+  const iActivo = cols.indexOf('activo');
+  const iBaja = cols.indexOf('borrado_en');
+  if (iId === -1) return {};
+
+  const porId: Record<string, PacienteEnHoja> = {};
+  for (let i = 0; i < (filas || []).length; i++) {
+    const f = filas[i] || [];
+    const id = texto(f[iId]);
+    if (!id) continue;
+
+    const previo = Object.prototype.hasOwnProperty.call(porId, id) ? porId[id] : null;
+    if (iBaja !== -1 && texto(f[iBaja]).length > 0) {
+      porId[id] = { id, tipo: previo ? previo.tipo : 'HUMANO', activo: false };
+      continue;
+    }
+
+    const tipoCrudo = iTipo !== -1 ? texto(f[iTipo]).toUpperCase() : '';
+    const tipo: 'HUMANO' | 'MASCOTA' =
+      tipoCrudo === 'MASCOTA'
+        ? 'MASCOTA'
+        : tipoCrudo === 'HUMANO'
+          ? 'HUMANO'
+          : previo
+            ? previo.tipo
+            : 'HUMANO';
+
+    const actCrudo = iActivo !== -1 ? texto(f[iActivo]).toUpperCase() : '';
+    const inactivo = actCrudo === 'NO' || actCrudo === 'FALSE';
+    porId[id] = { id, tipo, activo: !inactivo };
+  }
+  return porId;
+}
+
+/**
+ * Valida que el alcance pedido al invitar o cambiar de rol sea coherente con
+ * `PACIENTES`.
+ *
+ *   · `*` concede alcance familiar completo sin exigir pacientes ya creados.
+ *   · Cada identificador concreto debe existir en `PACIENTES` y estar activo.
+ *   · Una mascota puede ir en `pacientes_asignados` (p. ej. cuidador o paseador),
+ *     pero **jamás** como `paciente_propio`: un animal no es titular de cuenta
+ *     ni sujeto que otorgue consentimiento propio.
+ *   · Si se invita a un `MIEMBRO` con un único paciente humano asignado y sin
+ *     `pacientePropio` explícito, se asocia como su ficha propia conservando la
+ *     compatibilidad con el contrato actual.
+ */
+export function validarAlcance(
+  peticion: PeticionAlcance,
+  pacientesPorId: Record<string, PacienteEnHoja>,
+): ResultadoValidacionAlcance {
+  const datos = peticion || {};
+  const mapa = pacientesPorId || {};
+  const rol = texto(datos.rol).toUpperCase();
+  if (!esRol(rol) || rol === 'TITULAR') {
+    return { ok: false, error: 'ROL_DESCONOCIDO' };
+  }
+
+  let propio = texto(datos.pacientePropio);
+  if (propio.length > 0) {
+    const fichaPropia = Object.prototype.hasOwnProperty.call(mapa, propio) ? mapa[propio] : null;
+    if (!fichaPropia) return { ok: false, error: 'PACIENTE_INEXISTENTE' };
+    if (!fichaPropia.activo) return { ok: false, error: 'PACIENTE_INACTIVO' };
+    if (fichaPropia.tipo === 'MASCOTA') {
+      return { ok: false, error: 'MASCOTA_COMO_PACIENTE_PROPIO' };
+    }
+  }
+
+  const crudoAsignados = texto(datos.pacientes);
+  if (crudoAsignados === ALCANCE_TOTAL) {
+    return { ok: true, pacientes: ALCANCE_TOTAL, pacientePropio: propio };
+  }
+
+  const lista = separarPacientes(crudoAsignados);
+  for (let i = 0; i < lista.length; i++) {
+    const id = lista[i];
+    const ficha = Object.prototype.hasOwnProperty.call(mapa, id) ? mapa[id] : null;
+    if (!ficha) return { ok: false, error: 'PACIENTE_INEXISTENTE' };
+    if (!ficha.activo) return { ok: false, error: 'PACIENTE_INACTIVO' };
+  }
+
+  if (rol === 'MIEMBRO' && propio.length === 0 && lista.length === 1) {
+    const unica = mapa[lista[0]];
+    if (unica && unica.tipo === 'HUMANO') propio = unica.id;
+  }
+
+  if (lista.length === 0 && propio.length === 0) {
+    return { ok: false, error: 'ALCANCE_VACIO' };
+  }
+
+  return { ok: true, pacientes: lista.join(','), pacientePropio: propio };
 }

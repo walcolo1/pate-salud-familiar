@@ -82,10 +82,8 @@ Todo cuelga de la ficha de cada familiar, en sus pestañas: **Programar cita**,
 **Registrar vacuna**, **Registrar control**, **Registrar examen**, **Nueva
 Orden**, **Registrar Medicamento** y **Subir documento**.
 
-- Las citas pueden crear un evento en tu **Google Calendar**; la primera vez,
-  Google te pide permiso para ello.
-- Los documentos se guardan en la carpeta **Paté · Salud Familiar** de tu
-  Drive. La aplicación solo ve los archivos que ella misma crea.
+- Las citas se sincronizan automáticamente con el **Google Calendar del titular** desde su Web App; los demás familiares pueden pulsar **Añadir a mi Google Calendar** en cualquier cita sin otorgar permisos OAuth.
+- Los documentos (PDF e imágenes hasta 10 MB) se guardan en la carpeta **Paté · Salud Familiar/Documentos** del Drive del titular y se visualizan dentro de la aplicación mediante el proxy seguro, con revocación inmediata si se retira el acceso.
 - Los medicamentos generan sus tomas, y el panel avisa de las que vencen.
 
 ## 5. Importar una cita desde un correo
@@ -106,23 +104,21 @@ confírmalo: solo entonces la cita se guarda en la hoja.
 pestaña las **tareas de seguimiento**. Marca una tarea como hecha y queda
 guardada en la pestaña `TAREAS` de la hoja.
 
-## 7. Invitar a la familia
+## 7. Invitar a la familia y gestionar múltiples expedientes
 
-Solo el titular. **Ajustes ▸ Invitaciones Familiares**: elige el familiar,
-escribe su correo de Gmail, elige un **Rol de Acceso** y pulsa
-**Enviar Invitación**.
+Solo el titular. **Ajustes ▸ Accesos de tu familia**: escribe el correo Gmail de la persona, elige **Qué puede hacer (rol)** y pulsa **Crear y enviar invitación**.
 
 | Rol | Qué puede hacer |
 |---|---|
-| **Cuidador** | Todo lo clínico de los pacientes que tenga asignados |
-| **Miembro** | Ver y gestionar su propia ficha |
-| **Visualizador** | Leer, sin escribir nada |
+| **Cuidador** | Ver y registrar información clínica de los pacientes asignados |
+| **Miembro** | Ver y gestionar únicamente su propia ficha humana |
+| **Lector** | Solo consulta (insignia *«Modo consulta (solo lectura)»*, sin botones de edición) |
 
-El familiar recibe un correo con un enlace. Al abrirlo, entra con **la misma
-cuenta a la que se envió**; con otra cuenta, la invitación no se acepta. No
-tiene que copiar ninguna hoja ni dar permisos a Google.
+Al crear la invitación, se envía un correo desde tu propia cuenta Gmail y además recibes los botones **Copiar enlace** y **Enviar por WhatsApp** (el mensaje de WhatsApp nunca incluye datos clínicos ni nombres de pacientes).
 
-Desde la misma sección puedes revocar una invitación o un acceso.
+El familiar abre el enlace, acepta el aviso de confidencialidad (Ley 1581 de 2012) y entra en **un solo clic** con la cuenta invitada, sin copiar hojas ni otorgar permisos de Drive o Calendar. Si pertenece a varias familias con la misma cuenta Gmail, puede alternar entre ellas desde el **selector de expediente en la barra lateral** con aislamiento total.
+
+Desde **Ajustes ▸ Hoja de la familia** también puedes copiar tu enlace permanente **«Conectar otro de mis dispositivos»** para abrir tu expediente en un celular o computador nuevo. Desde **Accesos de tu familia** puedes cambiar roles o **Revocar** un acceso con efecto inmediato.
 
 ## 8. Cómo se guardan tus datos
 

@@ -49,7 +49,8 @@ export default function HistorialMascotaPage() {
   const id = params?.id ?? '';
   const petId = params?.petId ?? '';
 
-  const { user, isLoading, members, pets, petHistory, addPetHistory } = useApp();
+  const { user, isLoading, members, pets, petHistory, addPetHistory, capacidades } = useApp();
+  const puedeEscribir = capacidades.puedeEscribirClinico;
   const [formularioAbierto, setFormularioAbierto] = useState(false);
   const [filtro, setFiltro] = useState<FiltroTipo>(FILTRO_TODOS);
 
@@ -79,23 +80,25 @@ export default function HistorialMascotaPage() {
   }
 
   return (
-    <div className="flex flex-col gap-6 select-none pb-12">
+    <div className="flex flex-col gap-6 pb-12">
       <section className="flex justify-between items-center gap-3">
         <Link
           href={`/members/${id}/pets`}
-          className="flex items-center gap-1.5 text-xs font-bold text-slate-500 hover:text-slate-800 transition-colors"
+          className="flex items-center gap-1.5 text-xs font-bold text-slate-600 hover:text-slate-900 transition-colors"
         >
           <ArrowLeft aria-hidden="true" className="h-4 w-4" />
           <span>Mascotas</span>
         </Link>
 
-        <button
-          onClick={() => setFormularioAbierto(true)}
-          className="flex items-center gap-2 bg-teal-700 hover:bg-teal-800 active:bg-teal-900 text-white font-extrabold text-xs px-4 py-2.5 rounded-xl shadow-md active:translate-y-0.5 transition-all duration-200"
-        >
-          <Plus aria-hidden="true" className="h-4 w-4" />
-          <span>Registrar atención</span>
-        </button>
+        {puedeEscribir && (
+          <button
+            onClick={() => setFormularioAbierto(true)}
+            className="flex items-center gap-2 bg-teal-700 hover:bg-teal-800 active:bg-teal-900 text-white font-extrabold text-sm px-4 py-2.5 rounded-xl shadow-md active:translate-y-0.5 transition-all duration-200"
+          >
+            <Plus aria-hidden="true" className="h-4 w-4" />
+            <span>Registrar atención</span>
+          </button>
+        )}
       </section>
 
       <section className="bg-white p-5 rounded-3xl border border-slate-100 shadow-sm flex flex-col gap-3">

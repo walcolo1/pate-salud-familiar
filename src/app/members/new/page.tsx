@@ -138,7 +138,7 @@ export default function NewMemberPage() {
   };
 
   return (
-    <div className="flex flex-col gap-6 select-none pb-12">
+    <div className="flex flex-col gap-6 pb-12">
       
       {/* Navigation Header */}
       <section className="flex justify-between items-center">
@@ -178,7 +178,7 @@ export default function NewMemberPage() {
             )}
             <label className="absolute inset-0 bg-black/40 text-white opacity-0 hover:opacity-100 flex flex-col items-center justify-center cursor-pointer transition-opacity duration-200">
               <Camera className="h-5 w-5 mb-0.5" />
-              <span className="text-[9px] font-bold">Cargar</span>
+              <span className="text-xs font-bold">Cargar</span>
               <input 
                 type="file" 
                 accept="image/*" 

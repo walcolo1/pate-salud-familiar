@@ -50,17 +50,17 @@ Es la pantalla que Google enseña con cualquier programa que no haya pasado por
 su revisión comercial. El programa es el que acabas de copiar a tu cuenta.
 Pulsa **Configuración avanzada** y luego **Ir a … (no seguro)**.
 
-**Segunda: la lista de permisos.** Merece la pena leerla. Pide siete cosas, y
-cada una tiene un motivo:
+**Segunda: la lista de permisos.** Merece la pena leerla. Pide ocho ámbitos en tu propia cuenta de Google (los familiares invitados nunca verán esta pantalla), y cada uno tiene un motivo:
 
 | Lo que pide | Para qué |
 |---|---|
 | Ver y gestionar hojas de cálculo | Escribir en tu propio expediente |
-| Ver y gestionar los archivos que esta app cree | Guardar tus documentos. **Solo los suyos**: no ve el resto de tu Drive |
-| Ver y editar eventos de tus calendarios | Poner las citas médicas en tu agenda |
-| Enviar correo en tu nombre | Mandar las invitaciones a tu familia. **No puede leer tu correo** |
-| Crear tareas programadas | Los avisos de vacunas y seguimientos |
-| Conectarse a un servicio externo | Comprobar que quien entra es quien dice ser |
+| Ver y gestionar los archivos que esta app cree | Guardar y servir los documentos vía proxy seguro en tu Drive (**solo los suyos**) |
+| Ver y editar eventos de tus calendarios | Poner las citas médicas en tu agenda automáticamente desde tu Web App |
+| Enviar correo en tu nombre | Mandar las invitaciones a tu familia desde tu cuenta. **No puede leer tu correo** |
+| Crear tareas programadas | Respaldos semanales automáticos y limpieza de archivos temporales (`tareaDiaria`) |
+| Mostrar avisos/diálogos en la hoja | El menú «Paté» y el asistente de conexión dentro de tu Google Sheet |
+| Conectarse a un servicio externo | Comprobar que quien entra es quien dice ser (`tokeninfo`) |
 | Ver tu dirección de correo | Saber que el expediente es tuyo |
 
 Cuando estés de acuerdo, **Permitir**.
@@ -72,12 +72,14 @@ son unos pocos segundos.
 
 Se han creado:
 
-- las **22 pestañas** del expediente, con sus encabezados;
+- las **22 pestañas** del expediente, con sus encabezados (incluyendo `sucesor_email` en `CONFIG`);
 - una carpeta **Paté · Salud Familiar** en tu Drive, con `Documentos`,
   `Respaldos` y `Temporal` dentro;
 - los catálogos de arranque: vacunas de perro y gato, y los dominios de las EPS
   y laboratorios más comunes, que podrás ajustar desde la aplicación;
-- **tres tareas programadas**, que son las que después mandan los avisos.
+- la tarea programada diaria **`tareaDiaria`** (03:00 hora `America/Bogota`), que depura `Temporal` (> 24 h) y guarda un respaldo JSON semanal automático en `Respaldos` (retención de 8 copias, sin tokens ni secretos).
+
+> **Importante sobre Google Sheets:** no formatees manualmente las pestañas de datos como *Texto sin formato* (`@`). Mantener el formato por defecto (*Automático*) permite que el escape de seguridad contra inyección de fórmulas (`'`) sea completamente transparente.
 
 La instalación además deja configurado, sin pedirte nada, con qué aplicación
 se identifica tu expediente (`OAUTH_CLIENT_ID`): lo lee de la propia
@@ -101,10 +103,7 @@ Este es el único paso incómodo.
 4. Dos opciones, y las dos importan:
    - **Ejecutar como: Yo**. Es lo que hace que tu familia no tenga que dar
      ningún permiso a Google: todo ocurre con tu autorización, no con la suya.
-   - **Quién tiene acceso: Cualquier usuario**. Suena peor de lo que es: la
-     dirección es imposible de adivinar, y el programa comprueba la identidad de
-     quien llama antes de responder nada. Si pusieras otra opción, la aplicación
-     no podría hablar con tu expediente.
+   - **Quién tiene acceso: Cualquier usuario** (`ANYONE_ANONYMOUS`). **NO** elijas *«Cualquier usuario con una cuenta de Google»* (`ANYONE`), porque Google respondería con una redirección 302 que bloquea la PWA. Suena amplio, pero la URL `/exec` es imposible de adivinar y `Pate.gs` verifica la identidad (`id_token` o ticket firmado) y la tabla `ACCESO` en cada petición antes de responder nada.
 5. **Implementar**, y vuelve a la hoja: **Paté ▸ Conectar con la aplicación**.
 
 > **La URL de la implementación es la llave de tu expediente.** No la publiques

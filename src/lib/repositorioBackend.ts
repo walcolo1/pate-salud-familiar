@@ -43,11 +43,18 @@ import { DESCRIPTORES, MODELO_DE_COLECCION, SIN_PESTANA } from './descriptores';
 import { aFila, colapsar, filaDeBaja, filaDesdeCeldas, type Descriptor } from './mapeoFilas';
 import { encabezadosDe } from './planInstalacion';
 import { normalizarEmail } from './autenticacion';
+import { ALCANCE_TOTAL, separarPacientes } from './acceso';
+import type { MiAccesoExpediente, ResumenFamiliaExpediente } from './router';
 // `identidad.ts` solo importa de aquí un **tipo**, que se borra al compilar:
 // no hay ciclo en ejecución.
 import { sesionBackend } from './identidad';
 import { EMPTY_FAMILY_DATA, type AllFamilyData, type DataRepository, type DataUpdate, type RepositoryContext } from './dataRepository';
-import type { FamilyAccess, FamilyInvitation } from './tiposAcceso';
+import type {
+  FamilyAccess,
+  FamilyInvitation,
+  OpcionesAlcanceAcceso,
+  ResultadoCreacionInvitacion,
+} from './tiposAcceso';
 import type {
   ClinicalDocument,
   ExamResult,
@@ -171,28 +178,42 @@ const ROL_DE_LA_PWA: Record<string, FamilyInvitation['role']> = {
 const ESTADO_DE_LA_PWA: Record<string, FamilyInvitation['status']> = {
   PENDIENTE: 'PENDING',
   ACEPTADA: 'ACCEPTED',
+  ACTIVO: 'ACCEPTED',
   EXPIRADA: 'EXPIRED',
   REVOCADA: 'REVOKED',
+  REVOCADO: 'REVOKED',
 };
 
 /**
  * De `listarAccesos` a la lista de Ajustes. El identificador es el correo:
- * `revocar` trabaja por correo, porque en `ACCESO` no hay otro.
+ * `revocar` y `cambiarRol` trabajan por correo, porque en `ACCESO` no hay otro.
+ * Preserva íntegra la lista de pacientes/mascotas en `pacientes_asignados` sin
+ * truncar por la primera coma.
  */
 export function invitacionesDesdeAccesos(accesos: unknown): FamilyInvitation[] {
   if (!Array.isArray(accesos)) return [];
   const salida: FamilyInvitation[] = [];
   for (const crudo of accesos) {
     const a = (crudo ?? {}) as Record<string, unknown>;
-    const email = String(a.email ?? '').trim().toLowerCase();
+    const email = normalizarEmail(a.email);
     const role = ROL_DE_LA_PWA[String(a.rol ?? '').toUpperCase()];
     const status = ESTADO_DE_LA_PWA[String(a.estado ?? '').toUpperCase()];
     if (!email || !role || !status) continue;
+    const pacientesRaw = String(a.pacientes ?? '').trim();
+    const alcanceTotal = pacientesRaw === ALCANCE_TOTAL;
+    const assignedPatientIds = alcanceTotal ? [] : separarPacientes(pacientesRaw);
+    const pacientePropio = String(a.pacientePropio ?? a.paciente_propio ?? '').trim() || null;
+    const pacientesNormalizados = alcanceTotal ? ALCANCE_TOTAL : assignedPatientIds.join(',');
     salida.push({
       id: email,
       familyId: '',
       invitedEmail: email,
-      invitedMemberId: String(a.pacientes ?? '').split(',')[0]?.trim() ?? '',
+      invitedMemberId: alcanceTotal ? ALCANCE_TOTAL : (pacientePropio ?? assignedPatientIds[0] ?? ''),
+      pacientesAsignados: pacientesNormalizados,
+      assignedPatientIds,
+      alcanceTotal,
+      pacientePropio,
+      ultimoAcceso: String(a.ultimoAcceso ?? '').trim() || null,
       role,
       status,
       token: '',
@@ -415,8 +436,15 @@ export class RepositorioBackend implements DataRepository {
     await this.aplicarLote(mutaciones, coleccion);
   }
 
-  /** Da de baja una fila. Nada se borra: se marca la fecha y se queda. */
-  private async darDeBaja(coleccion: string, id: string): Promise<void> {
+  /**
+   * Da de baja una fila. Nada se borra: se marca la fecha y se queda.
+   *
+   * Fase 4 · Cuando se proporciona el `pacienteId` (`memberId`) real del
+   * registro, se envía ese ID al router y se anota en `fila.paciente_id` para
+   * que las bajas autorizadas de `CUIDADOR`/`MIEMBRO` pasen `alcanza()` y las
+   * lecturas filtradas las reconozcan al colapsar.
+   */
+  private async darDeBaja(coleccion: string, id: string, pacienteId?: string): Promise<void> {
     const identificador = String(id ?? '').trim();
     if (identificador.length === 0) {
       throw new ErrorBackend(NADA_QUE_GUARDAR, `${coleccion}: una baja sin identificador`);
@@ -424,18 +452,13 @@ export class RepositorioBackend implements DataRepository {
 
     const [principal] = this.descriptoresDe(coleccion);
     const fila = filaDeBaja(identificador, new Date().toISOString());
+    const pacienteLimpio = String(pacienteId ?? '').trim();
+    if (coleccion !== 'members' && pacienteLimpio.length > 0) {
+      fila.paciente_id = pacienteLimpio;
+    }
+    const destinoPaciente = pacienteLimpio || identificador;
 
-    // De quién es la fila que se da de baja: `deleteX` solo recibe un
-    // identificador y el router exige el paciente. Para `members` coinciden.
-    // Para el resto **no hay forma de saberlo sin leer la hoja primero**, así
-    // que se manda el propio identificador y el router comprueba el alcance
-    // con él.
-    //
-    // Es una limitación conocida y acotada: al titular —alcance `*`— no le
-    // afecta, y a un rol con alcance parcial le saldrá un
-    // `PERMISO_INSUFICIENTE` en vez de un borrado a medias. Se resuelve cuando
-    // G2 tenga la copia local de la que sacar el paciente.
-    await this.aplicarLote([this.mutacion(principal, fila, identificador)], coleccion);
+    await this.aplicarLote([this.mutacion(principal, fila, destinoPaciente)], coleccion);
   }
 
   private mutacion(descriptor: Descriptor, fila: Record<string, unknown>, pacienteId: string): Mutacion {
@@ -492,22 +515,53 @@ export class RepositorioBackend implements DataRepository {
   }
 
   private async leerTodo(contexto: ContextoTransporte): Promise<AllFamilyData> {
+    // Fase 4 · Lectura unificada en UNA sola llamada para todos los roles
+    // (`TITULAR`, `CUIDADOR`, `MIEMBRO` y `LECTOR`), trayendo tablas ya
+    // filtradas en servidor más `miAcceso` y `familia`. Si una hoja aún no se
+    // ha actualizado (`ACCION_DESCONOCIDA`), cae de forma transparente al flujo
+    // anterior (`exportar` → `porPaciente`).
+    try {
+      const data = await pedir<{
+        tablas?: Record<string, unknown[][]>;
+        miAcceso?: MiAccesoExpediente | null;
+        familia?: ResumenFamiliaExpediente | null;
+      }>(contexto, 'leerExpediente');
+      const datos = this.desdeTablas(data?.tablas ?? {});
+      if (data?.miAcceso) datos.miAcceso = data.miAcceso;
+      if (data?.familia) datos.familia = data.familia;
+      datos.despliegueAntiguo = false;
+      return datos;
+    } catch (err) {
+      if ((err as ErrorBackend)?.codigo !== 'ACCION_DESCONOCIDA') throw err;
+    }
+
     try {
       const data = await pedir<{ tablas?: Record<string, unknown[][]> }>(contexto, 'exportar');
-      return this.desdeTablas(data?.tablas ?? {});
+      const datos = this.desdeTablas(data?.tablas ?? {});
+      // Solo el `TITULAR` posee `EXPORTAR_EXPEDIENTE`; en hojas anteriores a `leerExpediente`
+      // esto permite hidratar su rol real sin exigir actualización inmediata.
+      datos.miAcceso = {
+        email: '',
+        rol: 'TITULAR',
+        alcanceTotal: true,
+        pacientesPermitidos: [],
+        pacientePropio: null,
+      };
+      datos.despliegueAntiguo = true;
+      return datos;
     } catch (err) {
-      // Solo el rechazo por permiso justifica el camino largo. Un fallo de red
-      // o del script tiene que subir: devolver un expediente vacío sería
-      // enseñar una historia clínica en blanco y dejar sacar conclusiones.
+      // Solo el rechazo por permiso justifica el camino largo en hojas antiguas.
       if ((err as ErrorBackend)?.codigo !== 'PERMISO_INSUFICIENTE') throw err;
     }
 
-    return this.porPaciente(contexto);
+    const datosLegado = await this.porPaciente(contexto);
+    datosLegado.despliegueAntiguo = true;
+    return datosLegado;
   }
 
   /** Sheets no tiene eventos en tiempo real. G2 pone el sondeo. */
   watchAll(_ctx: RepositoryContext, _callback: (update: DataUpdate) => void): () => void {
-    return () => {};
+    return () => { };
   }
 
   /** La revisión del documento, para que G2 sepa si esta copia se quedó vieja. */
@@ -656,8 +710,8 @@ export class RepositorioBackend implements DataRepository {
     await this.guardar('appointments', appt as unknown as Record<string, unknown>);
   }
 
-  async darDeBajaAppointment(_ctx: RepositoryContext, apptId: string): Promise<void> {
-    await this.darDeBaja('appointments', apptId);
+  async darDeBajaAppointment(_ctx: RepositoryContext, apptId: string, memberId?: string): Promise<void> {
+    await this.darDeBaja('appointments', apptId, memberId);
   }
 
   // ── Controles ─────────────────────────────────────────────────────────────
@@ -666,8 +720,8 @@ export class RepositorioBackend implements DataRepository {
     await this.guardar('checkups', checkup as unknown as Record<string, unknown>);
   }
 
-  async darDeBajaCheckup(_ctx: RepositoryContext, checkupId: string): Promise<void> {
-    await this.darDeBaja('checkups', checkupId);
+  async darDeBajaCheckup(_ctx: RepositoryContext, checkupId: string, memberId?: string): Promise<void> {
+    await this.darDeBaja('checkups', checkupId, memberId);
   }
 
   // ── Vacunas ───────────────────────────────────────────────────────────────
@@ -676,8 +730,8 @@ export class RepositorioBackend implements DataRepository {
     await this.guardar('vaccines', vaccine as unknown as Record<string, unknown>);
   }
 
-  async darDeBajaVaccine(_ctx: RepositoryContext, vaccineId: string): Promise<void> {
-    await this.darDeBaja('vaccines', vaccineId);
+  async darDeBajaVaccine(_ctx: RepositoryContext, vaccineId: string, memberId?: string): Promise<void> {
+    await this.darDeBaja('vaccines', vaccineId, memberId);
   }
 
   // ── Exámenes ──────────────────────────────────────────────────────────────
@@ -686,8 +740,8 @@ export class RepositorioBackend implements DataRepository {
     await this.guardar('exams', exam as unknown as Record<string, unknown>);
   }
 
-  async darDeBajaExam(_ctx: RepositoryContext, examId: string): Promise<void> {
-    await this.darDeBaja('exams', examId);
+  async darDeBajaExam(_ctx: RepositoryContext, examId: string, memberId?: string): Promise<void> {
+    await this.darDeBaja('exams', examId, memberId);
   }
 
   /**
@@ -732,8 +786,8 @@ export class RepositorioBackend implements DataRepository {
     await this.guardar('documents', doc as unknown as Record<string, unknown>);
   }
 
-  async darDeBajaDocument(_ctx: RepositoryContext, docId: string): Promise<void> {
-    await this.darDeBaja('documents', docId);
+  async darDeBajaDocument(_ctx: RepositoryContext, docId: string, memberId?: string): Promise<void> {
+    await this.darDeBaja('documents', docId, memberId);
   }
 
   // ── Historial ─────────────────────────────────────────────────────────────
@@ -761,8 +815,8 @@ export class RepositorioBackend implements DataRepository {
     await this.guardar('medicalOrders', order as unknown as Record<string, unknown>);
   }
 
-  async darDeBajaMedicalOrder(_ctx: RepositoryContext, orderId: string): Promise<void> {
-    await this.darDeBaja('medicalOrders', orderId);
+  async darDeBajaMedicalOrder(_ctx: RepositoryContext, orderId: string, memberId?: string): Promise<void> {
+    await this.darDeBaja('medicalOrders', orderId, memberId);
   }
 
   // ── Medicación ────────────────────────────────────────────────────────────
@@ -771,16 +825,16 @@ export class RepositorioBackend implements DataRepository {
     await this.guardar('medications', prescription as unknown as Record<string, unknown>);
   }
 
-  async darDeBajaMedication(_ctx: RepositoryContext, prescriptionId: string): Promise<void> {
-    await this.darDeBaja('medications', prescriptionId);
+  async darDeBajaMedication(_ctx: RepositoryContext, prescriptionId: string, memberId?: string): Promise<void> {
+    await this.darDeBaja('medications', prescriptionId, memberId);
   }
 
   async saveDoseReminder(_ctx: RepositoryContext, reminder: MedicationDoseReminder): Promise<void> {
     await this.guardar('doseReminders', reminder as unknown as Record<string, unknown>);
   }
 
-  async darDeBajaDoseReminder(_ctx: RepositoryContext, reminderId: string): Promise<void> {
-    await this.darDeBaja('doseReminders', reminderId);
+  async darDeBajaDoseReminder(_ctx: RepositoryContext, reminderId: string, memberId?: string): Promise<void> {
+    await this.darDeBaja('doseReminders', reminderId, memberId);
   }
 
   // ── Mascotas (Bloque D, esquema v6) ───────────────────────────────────────
@@ -846,15 +900,64 @@ export class RepositorioBackend implements DataRepository {
   }
 
   /**
-   * Invitar: el router genera el token, escribe la fila y manda el correo.
-   *
-   * Devuelve el **correo normalizado** como identificador, porque `ACCESO` se
-   * lleva por correo y no hay identificador de invitación. Ni el token ni el
-   * enlace vuelven en la respuesta: viajan por el correo y por ningún otro
-   * sitio.
+   * Fase 4 · Invita con alcance completo (`*`, lista de humanos/mascotas y/o
+   * `pacientePropio`) y devuelve al titular el enlace único recién generado
+   * para compartir por WhatsApp además del correo automático.
+   */
+  async invitarConEnlace(
+    _ctx: RepositoryContext,
+    invitedEmail: string,
+    role: 'OWNER' | 'MEMBER' | 'CAREGIVER' | 'VIEWER',
+    alcance: OpcionesAlcanceAcceso,
+  ): Promise<ResultadoCreacionInvitacion> {
+    const rol = rolDeContrato(role);
+    if (!rol) {
+      throw new ErrorBackend(
+        'ERROR_PAYLOAD',
+        'el titular es quien posee la hoja; no es un rol que se reparta',
+      );
+    }
+
+    const email = normalizarEmail(invitedEmail);
+    const crudoPacientes = String(alcance?.pacientes ?? '').trim();
+    const pacientes =
+      crudoPacientes === ALCANCE_TOTAL
+        ? ALCANCE_TOTAL
+        : separarPacientes(crudoPacientes).join(',');
+    const pacientePropio = String(alcance?.pacientePropio ?? '').trim();
+
+    const data = await this.conSesion((contexto) =>
+      pedir<{
+        invitada?: boolean;
+        expiraEn?: number;
+        enlace?: unknown;
+        correoEnviado?: unknown;
+      }>(contexto, 'invitar', {
+        email,
+        rol,
+        pacientes,
+        ...(pacientePropio ? { pacientePropio } : {}),
+        origen: typeof window === 'undefined' ? '' : window.location.origin,
+      }),
+    );
+
+    const enlace = typeof data?.enlace === 'string' && data.enlace.trim().length > 0
+      ? data.enlace.trim()
+      : null;
+
+    return {
+      email,
+      enlace,
+      correoEnviado: data?.correoEnviado !== false,
+      expiraEn: Number(data?.expiraEn) > 0 ? Number(data?.expiraEn) : 7,
+    };
+  }
+
+  /**
+   * Invitar (contrato base compatible). Delega en `invitarConEnlace`.
    */
   async createInvitation(
-    _ctx: RepositoryContext,
+    ctx: RepositoryContext,
     invitedEmail: string,
     invitedMemberId: string,
     role: 'OWNER' | 'MEMBER' | 'CAREGIVER' | 'VIEWER',
@@ -866,22 +969,56 @@ export class RepositorioBackend implements DataRepository {
         'el titular es quien posee la hoja; no es un rol que se reparta',
       );
     }
+    const raw = String(invitedMemberId ?? '').trim();
+    const pacientes =
+      rol === 'MIEMBRO'
+        ? separarPacientes(raw).join(',')
+        : raw.includes(',') || raw === ALCANCE_TOTAL
+          ? raw
+          : ALCANCE_TOTAL;
+    const resultado = await this.invitarConEnlace(ctx, invitedEmail, role, {
+      pacientes,
+      ...(rol === 'MIEMBRO' ? { pacientePropio: separarPacientes(raw)[0] ?? '' } : {}),
+    });
+    return resultado.email;
+  }
 
-    const email = normalizarEmail(invitedEmail);
+  /**
+   * Fase 4 · Cambia el rol y/o el alcance (`*`, lista de pacientes/mascotas,
+   * `pacientePropio`) de un acceso pendiente o activo en `ACCESO`.
+   */
+  async cambiarRolAcceso(
+    _ctx: RepositoryContext,
+    emailObjetivo: string,
+    role: 'OWNER' | 'MEMBER' | 'CAREGIVER' | 'VIEWER',
+    alcance: OpcionesAlcanceAcceso,
+  ): Promise<void> {
+    const rol = rolDeContrato(role);
+    if (!rol) {
+      throw new ErrorBackend(
+        'ERROR_PAYLOAD',
+        'el titular es quien posee la hoja; no es un rol que se reparta',
+      );
+    }
+    const email = normalizarEmail(emailObjetivo);
+    if (email.length === 0 || email.indexOf('@') <= 0) {
+      throw new ErrorBackend('ERROR_PAYLOAD', 'cambiarRol necesita un correo válido');
+    }
+    const crudoPacientes = String(alcance?.pacientes ?? '').trim();
+    const pacientes =
+      crudoPacientes === ALCANCE_TOTAL
+        ? ALCANCE_TOTAL
+        : separarPacientes(crudoPacientes).join(',');
+    const pacientePropio = String(alcance?.pacientePropio ?? '').trim();
+
     await this.conSesion((contexto) =>
-      pedir(contexto, 'invitar', {
+      pedir(contexto, 'cambiarRol', {
         email,
         rol,
-        // Miembro: solo su ficha. Cuidador y lector: toda la familia, que es
-        // lo que promete la etiqueta del formulario.
-        pacientes: rol === 'MIEMBRO' ? String(invitedMemberId ?? '').trim() : '*',
-        // Bloque L · de aquí sale el enlace del correo si la hoja no tiene
-        // `URL_PWA`. El backend solo acepta un origen https sin ruta.
-        origen: typeof window === 'undefined' ? '' : window.location.origin,
+        pacientes,
+        pacientePropio,
       }),
     );
-
-    return email;
   }
 
   /**
@@ -955,7 +1092,7 @@ export class RepositorioBackend implements DataRepository {
     _uid: string,
     _callback: (accessList: FamilyAccess[]) => void,
   ): () => void {
-    return () => {};
+    return () => { };
   }
 }
 

@@ -26,18 +26,17 @@ import { parseAppointmentEmail } from './analizadorCitaTexto';
 // ─────────────────────────────────────────────────────────────────────────────
 
 /**
- * Los únicos ámbitos que la aplicación puede pedir.
+ * Los únicos ámbitos que la aplicación web puede pedir.
+ *
+ * Fase 2 retiró `drive.file` y `calendar.events` del navegador: los archivos y
+ * el calendario del titular se gestionan desde su propio Web App GAS, de modo
+ * que la PWA solicita exclusivamente identidad OIDC (`openid`, `profile`,
+ * `email`) apta para publicación `In production` sin pantallas de advertencia.
  *
  * `gmail.readonly` NO está y no debe volver: es un ámbito RESTRINGIDO, y
  * publicar con él obliga a una evaluación de seguridad CASA anual y de pago.
- * Hay una prueba que falla si alguien lo reintroduce.
  */
-export const SCOPES_PERMITIDOS = [
-  'profile',
-  'email',
-  'https://www.googleapis.com/auth/drive.file',
-  'https://www.googleapis.com/auth/calendar.events',
-] as const;
+export const SCOPES_PERMITIDOS = ['openid', 'profile', 'email'] as const;
 
 export const SCOPE_PROHIBIDO_GMAIL = 'https://www.googleapis.com/auth/gmail.readonly';
 

@@ -32,7 +32,8 @@ export default function ExamsPage() {
   const router = useRouter();
   const params = useParams();
   const id = params.id as string;
-  const { user, members, exams, examResults, addExam, isLoading } = useApp();
+  const { user, members, exams, examResults, addExam, isLoading, capacidades } = useApp();
+  const puedeEscribir = capacidades.puedeEscribirClinico;
 
   const [showAddForm, setShowAddForm] = useState(false);
   const [selectedExam, setSelectedExam] = useState<MedicalExam | null>(null);
@@ -97,20 +98,22 @@ export default function ExamsPage() {
     <div className="flex flex-col gap-6 pb-12">
       
       {/* Navigation Header */}
-      <section className="flex justify-end items-center">
-        <button
-          onClick={() => setShowAddForm(true)}
-          className="flex items-center gap-2 bg-teal-700 hover:bg-teal-800 active:bg-teal-900 text-white font-extrabold text-xs px-4 py-2.5 rounded-xl shadow-md active:translate-y-0.5 transition-all duration-200"
-        >
-          <Plus className="h-4 w-4" />
-          <span>Registrar examen</span>
-        </button>
-      </section>
+      {puedeEscribir && (
+        <section className="flex justify-end items-center">
+          <button
+            onClick={() => setShowAddForm(true)}
+            className="flex items-center gap-2 bg-teal-700 hover:bg-teal-800 active:bg-teal-900 text-white font-extrabold text-sm px-4 py-2.5 rounded-xl shadow-md active:translate-y-0.5 transition-all duration-200"
+          >
+            <Plus className="h-4 w-4" />
+            <span>Registrar examen</span>
+          </button>
+        </section>
+      )}
 
       {/* Header Info */}
       <section className="bg-white p-5 rounded-3xl border border-slate-100 shadow-sm">
-        <h3 className="font-extrabold text-slate-800 text-base leading-tight mb-1">Exámenes de {member.fullName.split(' ')[0]}</h3>
-        <p className="text-xs font-semibold text-slate-500">Resultados de laboratorio clínico y análisis diagnósticos.</p>
+        <h3 className="font-extrabold text-slate-900 text-base leading-tight mb-1">Exámenes de {member.fullName.split(' ')[0]}</h3>
+        <p className="text-sm font-semibold text-slate-600">Resultados de laboratorio clínico y análisis diagnósticos.</p>
       </section>
 
       <ComparativoHistorico comparativo={comparativo} />
@@ -122,7 +125,7 @@ export default function ExamsPage() {
             icono={Beaker}
             titulo="Sin exámenes clínicos"
             descripcion="Registra hemogramas, lipidogramas u otros análisis de laboratorio para ver las métricas de salud."
-            accion={{ tipo: 'boton', etiqueta: 'Registrar examen', onClick: () => setShowAddForm(true) }}
+            accion={puedeEscribir ? { tipo: 'boton', etiqueta: 'Registrar examen', onClick: () => setShowAddForm(true) } : undefined}
           />
         ) : (
           memberExams.map((exam) => {

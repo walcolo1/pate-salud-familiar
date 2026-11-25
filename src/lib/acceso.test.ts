@@ -2,16 +2,21 @@ import { describe, it, expect } from 'vitest';
 import {
   ALCANCE_TOTAL,
   CACHE_ACCESO_SEGUNDOS,
+  INTERVALO_ULTIMO_ACCESO_SEGUNDOS,
   PREFIJO_CACHE_ACCESO,
+  PREFIJO_CACHE_ULTIMO_ACCESO,
   alcanza,
   claveAcceso,
+  claveUltimoAcceso,
   esOperacion,
   leerCacheAcceso,
+  pacientesDesdeFilas,
   puedeMutarAcceso,
   resolverAcceso,
   separarPacientes,
   serializarAcceso,
   siguienteVersion,
+  validarAlcance,
   validarMutacion,
   versionDesde,
   type Acceso,
@@ -444,5 +449,117 @@ describe('E6-bis · los puntos de gmail.com no dejan a nadie fuera', () => {
     expect(
       validarMutacion('CAMBIAR_ROL', 'ana.gomez+x@gmail.com', 'anagomez@gmail.com', 'LECTOR'),
     ).toBe('TITULAR_INTOCABLE');
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Fase 1 · validarAlcance, bloqueo de mascota como paciente_propio y último acceso
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe('Fase 1 · pacientesDesdeFilas y validarAlcance', () => {
+  const ENC_PAC = encabezadosDe('PACIENTES')!;
+  const filaPaciente = (campos: Record<string, string>) => ENC_PAC.map((c) => campos[c] ?? '');
+
+  const mapaFamilia = () =>
+    pacientesDesdeFilas(
+      [
+        filaPaciente({ id: 'p_camila', tipo: 'HUMANO', activo: 'SI' }),
+        filaPaciente({ id: 'p_mateo', tipo: 'HUMANO', activo: 'SI' }),
+        filaPaciente({ id: 'pet_luna', tipo: 'MASCOTA', activo: 'SI' }),
+        filaPaciente({ id: 'p_inactivo', tipo: 'HUMANO', activo: 'NO' }),
+        filaPaciente({ id: 'p_baja', tipo: 'HUMANO', activo: 'SI' }),
+        filaPaciente({ id: 'p_baja', borrado_en: '2026-10-01T10:00:00.000Z' }),
+      ],
+      ENC_PAC,
+    );
+
+  it('colapsa altas, desactivaciones y bajas lógicas de PACIENTES', () => {
+    const m = mapaFamilia();
+    expect(m.p_camila).toEqual({ id: 'p_camila', tipo: 'HUMANO', activo: true });
+    expect(m.pet_luna).toEqual({ id: 'pet_luna', tipo: 'MASCOTA', activo: true });
+    expect(m.p_inactivo).toEqual({ id: 'p_inactivo', tipo: 'HUMANO', activo: false });
+    expect(m.p_baja).toEqual({ id: 'p_baja', tipo: 'HUMANO', activo: false });
+  });
+
+  it('admite `*` incluso si la hoja aún no tiene pacientes creados', () => {
+    expect(validarAlcance({ rol: 'CUIDADOR', pacientes: '*' }, {})).toEqual({
+      ok: true,
+      pacientes: '*',
+      pacientePropio: '',
+    });
+  });
+
+  it('rechaza asignar una mascota como `paciente_propio`', () => {
+    const m = mapaFamilia();
+    expect(
+      validarAlcance({ rol: 'MIEMBRO', pacientes: 'pet_luna', pacientePropio: 'pet_luna' }, m),
+    ).toEqual({
+      ok: false,
+      error: 'MASCOTA_COMO_PACIENTE_PROPIO',
+    });
+    expect(
+      validarAlcance({ rol: 'CUIDADOR', pacientes: '*', pacientePropio: 'pet_luna' }, m),
+    ).toEqual({
+      ok: false,
+      error: 'MASCOTA_COMO_PACIENTE_PROPIO',
+    });
+  });
+
+  it('sí permite una mascota en `pacientes_asignados` sin convertirla en `paciente_propio`', () => {
+    const m = mapaFamilia();
+    expect(validarAlcance({ rol: 'MIEMBRO', pacientes: 'pet_luna' }, m)).toEqual({
+      ok: true,
+      pacientes: 'pet_luna',
+      pacientePropio: '',
+    });
+    expect(validarAlcance({ rol: 'CUIDADOR', pacientes: 'p_camila, pet_luna' }, m)).toEqual({
+      ok: true,
+      pacientes: 'p_camila,pet_luna',
+      pacientePropio: '',
+    });
+  });
+
+  it('asocia `pacientePropio` automáticamente si MIEMBRO trae una única persona humana', () => {
+    const m = mapaFamilia();
+    expect(validarAlcance({ rol: 'MIEMBRO', pacientes: 'p_camila' }, m)).toEqual({
+      ok: true,
+      pacientes: 'p_camila',
+      pacientePropio: 'p_camila',
+    });
+  });
+
+  it('rechaza pacientes inexistentes, inactivos o dados de baja', () => {
+    const m = mapaFamilia();
+    expect(validarAlcance({ rol: 'LECTOR', pacientes: 'p_fantasma' }, m)).toEqual({
+      ok: false,
+      error: 'PACIENTE_INEXISTENTE',
+    });
+    expect(validarAlcance({ rol: 'LECTOR', pacientes: 'p_inactivo' }, m)).toEqual({
+      ok: false,
+      error: 'PACIENTE_INACTIVO',
+    });
+    expect(validarAlcance({ rol: 'LECTOR', pacientes: 'p_baja' }, m)).toEqual({
+      ok: false,
+      error: 'PACIENTE_INACTIVO',
+    });
+  });
+
+  it('rechaza un alcance vacío y roles no repartibles', () => {
+    const m = mapaFamilia();
+    expect(validarAlcance({ rol: 'LECTOR', pacientes: '' }, m)).toEqual({
+      ok: false,
+      error: 'ALCANCE_VACIO',
+    });
+    expect(validarAlcance({ rol: 'TITULAR', pacientes: '*' }, m)).toEqual({
+      ok: false,
+      error: 'ROL_DESCONOCIDO',
+    });
+  });
+
+  it('genera clave normalizada para espaciar `registrarAcceso`', () => {
+    expect(claveUltimoAcceso('Camila.Ejemplo+cita@Gmail.com')).toBe(
+      PREFIJO_CACHE_ULTIMO_ACCESO + 'camilaejemplo@gmail.com',
+    );
+    expect(INTERVALO_ULTIMO_ACCESO_SEGUNDOS).toBeGreaterThanOrEqual(300);
   });
 });

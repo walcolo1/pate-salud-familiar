@@ -23,15 +23,12 @@ import {
   Trash2,
   Clock,
   AlertCircle,
-  Check,
-  Mail,
-  Plus,
   Lock,
   Timer,
 } from 'lucide-react';
 import TarjetaHojaFamiliar from '@/components/ajustes/TarjetaHojaFamiliar';
+import PanelAccesosFamiliares from '@/components/ajustes/PanelAccesosFamiliares';
 import { sesionDeLaAplicacion } from '@/lib/identidad';
-import { mensajeDeInvitacion } from '@/lib/mensajesInvitacion';
 
 
 export default function SettingsPage() {
@@ -79,10 +76,7 @@ export default function SettingsPage() {
     setNightLockEnabled,
     setNightLockStart,
     setNightLockEnd,
-    invitations,
-    createInvitation,
-    revokeInvitation,
-    refrescarInvitaciones,
+    capacidades,
     hayQueEntrar,
   } = useApp();
   const confirmar = useConfirmacion();
@@ -95,74 +89,6 @@ export default function SettingsPage() {
   const [showLegal, setShowLegal] = useState(false);
   const [integrityReport, setIntegrityReport] = useState<any | null>(null);
   const [isCheckingIntegrity, setIsCheckingIntegrity] = useState(false);
-
-  // States for invitations
-  const [inviteEmail, setInviteEmail] = useState('');
-  const [inviteMemberId, setInviteMemberId] = useState('');
-  const [inviteRole, setInviteRole] = useState<'OWNER' | 'MEMBER' | 'CAREGIVER' | 'VIEWER'>('MEMBER');
-  const [isSendingInvite, setIsSendingInvite] = useState(false);
-  const [inviteError, setInviteError] = useState<string | null>(null);
-  const [inviteSuccess, setInviteSuccess] = useState(false);
-  const [revokingInviteId, setRevokingInviteId] = useState<string | null>(null);
-
-  const handleSendInvite = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!inviteEmail.trim() || !inviteMemberId) return;
-    setIsSendingInvite(true);
-    setInviteError(null);
-    setInviteSuccess(false);
-    try {
-      await createInvitation(inviteEmail.trim(), inviteMemberId, inviteRole);
-      setInviteSuccess(true);
-      avisar(`Invitación enviada a ${inviteEmail.trim()}. Le llegará un correo con el enlace (válido 7 días).`);
-      setInviteEmail('');
-      setInviteMemberId('');
-      setInviteRole('MEMBER');
-    } catch (err: any) {
-      console.error(err);
-      const mensaje = mensajeDeInvitacion(err);
-      setInviteError(mensaje);
-      avisar(mensaje);
-    } finally {
-      setIsSendingInvite(false);
-    }
-  };
-
-  const handleRevokeInvite = async (inviteId: string) => {
-    const aceptado = await confirmar({
-      titulo: 'Revocar invitación',
-      descripcion: 'La persona invitada dejará de tener acceso al expediente de esta familia.',
-      etiquetaConfirmar: 'Revocar invitación',
-      tono: 'peligro',
-    });
-    if (!aceptado) return;
-    setRevokingInviteId(inviteId);
-    try {
-      await revokeInvitation(inviteId);
-      avisar('Acceso retirado.');
-    } catch (err: any) {
-      console.error(err);
-      avisar(mensajeDeInvitacion(err));
-    } finally {
-      setRevokingInviteId(null);
-    }
-  };
-
-  // Bloque L · la lista de invitaciones sale de `ACCESO` en la hoja, y
-  // `?invitar=<id>` (desde la ficha de un familiar) deja el formulario listo.
-  useEffect(() => {
-    if (origenDatos !== 'REAL') return;
-    void refrescarInvitaciones();
-  }, [origenDatos, refrescarInvitaciones]);
-  useEffect(() => {
-    const id = new URLSearchParams(window.location.search).get('invitar');
-    const familiar = id ? members.find((m) => m.id === id) : undefined;
-    if (!familiar) return;
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- se rellena una vez desde el enlace
-    setInviteMemberId(familiar.id);
-    if (familiar.email) setInviteEmail(familiar.email);
-    document.getElementById('invitaciones')?.scrollIntoView({ block: 'start' });
-  }, [members]);
 
   const activeApptsCount = appointments.filter(a => (a.retentionStatus || 'ACTIVE') !== 'PURGED').length;
   const purgedApptsCount = appointments.filter(a => (a.retentionStatus || 'ACTIVE') === 'PURGED').length;
@@ -284,11 +210,11 @@ export default function SettingsPage() {
           : { texto: 'Sesión activa', clase: 'bg-emerald-50 text-emerald-800 border-emerald-100' };
 
   return (
-    <div className="flex flex-col gap-6 select-none pb-12">
+    <div className="flex flex-col gap-6 pb-12">
 
       <section className="px-1">
-        <h2 className="text-2xl font-black text-slate-800 leading-tight">Ajustes</h2>
-        <p className="text-xs font-semibold text-slate-600 mt-1">Tu cuenta, la hoja de la familia y quién puede entrar.</p>
+        <h2 className="text-2xl font-black text-slate-900 leading-tight">Ajustes</h2>
+        <p className="text-sm font-semibold text-slate-700 mt-1">Tu cuenta, la hoja de la familia y quién puede entrar.</p>
       </section>
 
       {/* Cuenta */}
@@ -306,9 +232,9 @@ export default function SettingsPage() {
           </div>
         )}
         <div className="flex-1 min-w-0">
-          <h3 className="text-sm font-extrabold text-slate-800 leading-none mb-1.5">{user.displayName}</h3>
-          <p className="text-[11px] text-slate-600 font-bold truncate leading-none mb-2">{user.email}</p>
-          <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-extrabold border ${estadoSesion.clase}`}>
+          <h3 className="text-base font-extrabold text-slate-900 leading-tight mb-1">{user.displayName}</h3>
+          <p className="text-xs text-slate-700 font-bold truncate leading-snug mb-2">{user.email}</p>
+          <span className={`inline-flex items-center px-2.5 py-1 rounded-full text-xs font-extrabold border ${estadoSesion.clase}`}>
             {estadoSesion.texto}
           </span>
         </div>
@@ -318,193 +244,59 @@ export default function SettingsPage() {
           lo que se escribe en la aplicación llega a ninguna parte. */}
       {origenDatos === 'REAL' && <TarjetaHojaFamiliar />}
 
-      {/* Quién puede entrar (solo el titular) */}
-      {user.provider === 'google' && (
-        <>
-          {/* Ficha: Invitaciones Familiares (solo el titular) */}
-          {currentUserRole === 'FAMILY_ADMIN' && (
-            <section id="invitaciones" className="bg-white p-6 rounded-3xl border border-slate-100 shadow-sm flex flex-col gap-5 scroll-mt-4">
-              <div className="flex items-center gap-3">
-                <div className="p-2 bg-teal-50 text-teal-700 rounded-xl">
-                  <Mail className="h-5 w-5" />
-                </div>
-                <div>
-                  <h4 className="font-extrabold text-sm text-slate-800 tracking-tight">Invitaciones Familiares</h4>
-                  <p className="text-[10px] text-slate-500 font-semibold">Invita a miembros de tu familia para darles acceso a la aplicación.</p>
-                </div>
-              </div>
+      {/* Quién puede entrar (exclusivo del TITULAR — Fase 4) */}
+      {user.provider === 'google' && capacidades.puedeAdministrarAccesos && (
+        <PanelAccesosFamiliares />
+      )}
 
-              <hr className="border-slate-50" />
-
-              {/* Formulario Enviar Invitación */}
-              <form onSubmit={handleSendInvite} className="bg-slate-50 dark:bg-slate-800/40 border border-slate-100 dark:border-slate-700/40 p-4 rounded-2xl flex flex-col gap-4">
-                <span className="font-bold text-slate-800 dark:text-slate-200 text-[11px] block leading-none">Invitar a un familiar</span>
-                
-                {inviteError && (
-                  <div className="p-3 bg-rose-50 border border-rose-100 rounded-xl text-rose-700 font-semibold text-[10px] flex items-center gap-2">
-                    <AlertCircle className="h-4 w-4 shrink-0" />
-                    <span>{inviteError}</span>
-                  </div>
-                )}
-                
-                {inviteSuccess && (
-                  <div className="p-3 bg-emerald-50 border border-emerald-100 rounded-xl text-emerald-700 font-semibold text-[10px] flex items-center gap-2">
-                    <Check className="h-4 w-4 shrink-0" />
-                    <span>Invitación enviada con éxito.</span>
-                  </div>
-                )}
-
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <div className="flex flex-col gap-1.5">
-                    <label htmlFor="ajustes-correo-electronico" className="text-[10px] text-slate-500 uppercase font-black tracking-wider px-1">Correo Electrónico</label>
-                    <input
-                      id="ajustes-correo-electronico"
-                      type="email"
-                      required
-                      value={inviteEmail}
-                      onChange={(e) => setInviteEmail(e.target.value)}
-                      placeholder="familiar@correo.com"
-                      className="h-10 px-3 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 focus:outline-none focus:ring-1 focus:ring-teal-500 rounded-xl text-xs font-semibold text-slate-800 dark:text-slate-100"
-                    />
-                  </div>
-
-                  <div className="flex flex-col gap-1.5">
-                    <label htmlFor="ajustes-asociar-a-familiar" className="text-[10px] text-slate-500 uppercase font-black tracking-wider px-1">Asociar a Familiar</label>
-                    <select
-                      id="ajustes-asociar-a-familiar"
-                      required
-                      value={inviteMemberId}
-                      onChange={(e) => setInviteMemberId(e.target.value)}
-                      className="h-10 px-3 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 focus:outline-none focus:ring-1 focus:ring-teal-500 rounded-xl text-xs font-semibold text-slate-800 dark:text-slate-100"
-                    >
-                      <option value="" className="text-slate-800 dark:text-slate-100">-- Seleccionar --</option>
-                      {members.filter(m => m.status !== 'DELETED').map((m) => (
-                        <option key={m.id} value={m.id} className="text-slate-800 dark:text-slate-100">{m.fullName}</option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div className="flex flex-col gap-1.5">
-                    <label htmlFor="ajustes-rol-de-acceso" className="text-[10px] text-slate-500 uppercase font-black tracking-wider px-1">Rol de Acceso</label>
-                    <select
-                      id="ajustes-rol-de-acceso"
-                      required
-                      value={inviteRole}
-                      onChange={(e) => setInviteRole(e.target.value as any)}
-                      className="h-10 px-3 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 focus:outline-none focus:ring-1 focus:ring-teal-500 rounded-xl text-xs font-semibold text-slate-800 dark:text-slate-100"
-                    >
-                      <option value="MEMBER" className="text-slate-800 dark:text-slate-100">Miembro (Solo ve su propia ficha)</option>
-                      <option value="CAREGIVER" className="text-slate-800 dark:text-slate-100">Cuidador (Acceso completo)</option>
-                      <option value="VIEWER" className="text-slate-800 dark:text-slate-100">Visualizador (Lectura de todo)</option>
-                    </select>
-                  </div>
-                </div>
-
-                <div className="flex justify-end gap-2 mt-1">
-                  <button
-                    type="submit"
-                    disabled={isSendingInvite}
-                    className="h-10 px-5 bg-teal-700 hover:bg-teal-800 active:bg-teal-900 disabled:bg-teal-300 text-white font-extrabold text-xs rounded-xl shadow-md transition-colors flex items-center justify-center gap-1.5 cursor-pointer border-none"
-                  >
-                    {isSendingInvite ? (
-                      <>
-                        <Loader2 className="h-4 w-4 animate-spin" />
-                        <span>Enviando...</span>
-                      </>
-                    ) : (
-                      <>
-                        <Plus className="h-4.5 w-4.5" />
-                        <span>Enviar Invitación</span>
-                      </>
-                    )}
-                  </button>
-                </div>
-              </form>
-
-              {/* Listado de Invitaciones */}
-              <div className="flex flex-col gap-3">
-                <span className="font-extrabold text-slate-800 text-xs tracking-wide uppercase px-1">Invitaciones Enviadas ({invitations.length})</span>
-                
-                {invitations.length === 0 ? (
-                  <p className="text-[10px] text-slate-500 font-semibold px-1 py-1">No se han enviado invitaciones en esta familia.</p>
-                ) : (
-                  <div className="flex flex-col gap-2.5">
-                    {invitations.map((inv) => {
-                      const associatedMember = members.find(m => m.id === inv.invitedMemberId)?.fullName || 'N/A';
-                      const isPending = inv.status === 'PENDING';
-                      const isAccepted = inv.status === 'ACCEPTED';
-                      const isRevoked = inv.status === 'REVOKED';
-
-                      return (
-                        <div
-                          key={inv.id}
-                          className="p-4 bg-slate-50 border border-slate-100 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-4 font-semibold text-[11px]"
-                        >
-                          <div className="flex flex-col gap-1 min-w-0">
-                            <span className="font-extrabold text-slate-800 block text-xs truncate">{inv.invitedEmail}</span>
-                            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[9px] text-slate-500 mt-1">
-                              <span>Familiar: <strong className="text-slate-600 font-bold">{associatedMember}</strong></span>
-                              <span>·</span>
-                              <span>Rol: <strong className="text-slate-650 font-bold uppercase">{inv.role}</strong></span>
-                            </div>
-                          </div>
-
-                          <div className="flex items-center gap-3.5 shrink-0 self-end sm:self-center">
-                            <span className={`text-[9px] font-black px-2 py-0.5 rounded-full uppercase ${
-                              isAccepted ? 'bg-emerald-50 text-emerald-700 border border-emerald-100' :
-                              isPending ? 'bg-amber-50 text-amber-700 border border-amber-100' :
-                              'bg-slate-200 text-slate-500 border border-slate-300'
-                            }`}>
-                              {isAccepted ? 'Aceptada' : isPending ? 'Pendiente' : isRevoked ? 'Revocada' : 'Expirada'}
-                            </span>
-
-                            {isPending && (
-                              <button
-                                onClick={() => handleRevokeInvite(inv.id)}
-                                disabled={revokingInviteId === inv.id}
-                                className="p-2 hover:bg-rose-50 text-slate-500 hover:text-rose-700 rounded-lg transition-colors cursor-pointer border-none bg-transparent"
-                                title="Revocar Invitación"
-                              >
-                                {revokingInviteId === inv.id ? (
-                                  <Loader2 className="h-4 w-4 animate-spin" />
-                                ) : (
-                                  <Trash2 className="h-4 w-4" />
-                                )}
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            </section>
-          )}
-
-        </>
+      {/* Fase 5 · Red de continuidad del titular */}
+      {user.provider === 'google' && origenDatos === 'REAL' && capacidades.puedeAdministrarAccesos && (
+        <section
+          aria-label="Continuidad del titular"
+          className="bg-teal-50/70 p-5 rounded-3xl border border-teal-200 shadow-sm flex flex-col gap-2.5"
+        >
+          <div className="flex items-center gap-2.5">
+            <ShieldCheck className="h-5 w-5 text-teal-800 shrink-0" aria-hidden="true" />
+            <h4 className="font-extrabold text-sm text-teal-950">Continuidad y respaldo de tu expediente</h4>
+          </div>
+          <p className="text-sm text-slate-800 font-semibold leading-relaxed">
+            El mantenimiento diario guarda una copia semanal restaurable en{' '}
+            <code>Paté · Salud Familiar/Respaldos</code> (conservando las últimas 8 copias). Para proteger a tu familia
+            en caso de ausencia prolongada, configura el{' '}
+            <a
+              href="https://myaccount.google.com/inactive"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="font-extrabold text-teal-900 underline hover:text-teal-700"
+            >
+              Administrador de cuentas inactivas de Google
+            </a>{' '}
+            y registra a tu persona de confianza en la columna <code>sucesor_email</code> de la pestaña{' '}
+            <code>CONFIG</code>.
+          </p>
+        </section>
       )}
 
       {/* Ficha: Importación de citas (Bloque B — manual, sin Gmail) */}
         <section className="bg-white p-6 rounded-3xl border border-slate-100 shadow-sm flex flex-col gap-5">
           <div className="flex items-center gap-3">
-            <div className="p-2 bg-violet-50 text-violet-600 rounded-xl">
+            <div className="p-2 bg-violet-50 text-violet-700 rounded-xl">
               <Inbox className="h-5 w-5" />
             </div>
             <div>
-              <h4 className="font-extrabold text-sm text-slate-800 tracking-tight">Importación de citas</h4>
-              <p className="text-[10px] text-slate-500 font-semibold">
+              <h4 className="font-extrabold text-sm text-slate-900 tracking-tight">Importación de citas</h4>
+              <p className="text-xs text-slate-600 font-semibold leading-relaxed">
                 Pega el texto del correo de tu EPS o adjunta el documento. La aplicación no lee tu correo.
               </p>
             </div>
           </div>
 
-          <hr className="border-slate-50" />
+          <hr className="border-slate-100" />
 
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-3">
             <div>
-              <span id="etiqueta-solo-futuras" className="font-extrabold text-slate-700 block text-xs mb-0.5">Solo importar citas futuras</span>
-              <p className="text-[10px] text-slate-500">Marca como ignoradas las citas cuya fecha ya pasó.</p>
+              <span id="etiqueta-solo-futuras" className="font-extrabold text-slate-800 block text-sm mb-0.5">Solo importar citas futuras</span>
+              <p className="text-xs text-slate-600 font-semibold">Marca como ignoradas las citas cuya fecha ya pasó.</p>
             </div>
             <button
               id="btn-toggle-future-only"
@@ -513,7 +305,7 @@ export default function SettingsPage() {
               aria-checked={gmailOnlyFutureAppointments}
               aria-labelledby="etiqueta-solo-futuras"
               onClick={() => setGmailOnlyFutureAppointments(!gmailOnlyFutureAppointments)}
-              className={`w-12 h-6.5 rounded-full p-1 transition-colors duration-200 focus:outline-none flex ${
+              className={`w-12 h-6.5 rounded-full p-1 transition-colors duration-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-700 flex shrink-0 ${
                 gmailOnlyFutureAppointments ? 'bg-teal-700 justify-end' : 'bg-slate-200 justify-start'
               }`}
             >
@@ -521,11 +313,11 @@ export default function SettingsPage() {
             </button>
           </div>
 
-          <div className="border-t border-slate-100/70 pt-3.5 flex items-center justify-between">
+          <div className="border-t border-slate-100 pt-3.5 flex items-center justify-between gap-3">
             <div className="flex flex-col">
-              <span className="text-slate-500 font-bold uppercase text-[9px] leading-none mb-1">Pendientes de revisión</span>
-              <span className={`font-extrabold text-xs ${
-                appointmentCandidates.filter(c => c.status === 'PENDING_REVIEW').length > 0 ? 'text-amber-700' : 'text-emerald-700'
+              <span className="text-slate-600 font-bold uppercase text-xs leading-none mb-1">Pendientes de revisión</span>
+              <span className={`font-extrabold text-sm ${
+                appointmentCandidates.filter(c => c.status === 'PENDING_REVIEW').length > 0 ? 'text-amber-800' : 'text-emerald-800'
               }`}>
                 {appointmentCandidates.filter(c => c.status === 'PENDING_REVIEW').length} borradores
               </span>
@@ -533,7 +325,7 @@ export default function SettingsPage() {
             <Link
               href="/appointments/import"
               id="link-importar-cita"
-              className="py-2 px-3.5 bg-violet-600 hover:bg-violet-700 text-white font-extrabold text-[10px] rounded-lg shadow-sm transition-all"
+              className="py-2.5 px-4 bg-violet-700 hover:bg-violet-800 text-white font-extrabold text-sm rounded-xl shadow-sm transition-all"
             >
               Importar una cita
             </Link>
@@ -544,25 +336,25 @@ export default function SettingsPage() {
       {/* ─── Seguridad de Sesión ─────────────────────────────────────────── */}
       <section className="bg-white p-5 rounded-3xl border border-slate-100 shadow-sm flex flex-col gap-4">
         <div className="flex items-center gap-3">
-          <Lock className="h-5 w-5 text-slate-500" />
-          <h4 className="font-extrabold text-xs text-slate-800 tracking-wide uppercase">Seguridad de Sesión</h4>
+          <Lock className="h-5 w-5 text-slate-600" />
+          <h4 className="font-extrabold text-sm text-slate-900 tracking-wide uppercase">Seguridad de Sesión</h4>
         </div>
-        <hr className="border-slate-50" />
+        <hr className="border-slate-100" />
 
         {/* Estado actual de bloqueo */}
         {sessionLocked && (
-          <div className="bg-rose-50 border border-rose-100 rounded-2xl p-3 flex items-start gap-2">
-            <Lock className="h-4 w-4 text-rose-500 mt-0.5 flex-shrink-0" />
+          <div className="bg-rose-50 border border-rose-200 rounded-2xl p-3.5 flex items-start gap-2.5">
+            <Lock className="h-4 w-4 text-rose-700 mt-0.5 flex-shrink-0" />
             <div className="flex-1">
-              <p className="text-[10px] font-extrabold text-rose-700">Sesión bloqueada</p>
-              <p className="text-[9px] text-rose-500">
+              <p className="text-sm font-extrabold text-rose-800">Sesión bloqueada</p>
+              <p className="text-xs font-semibold text-rose-700">
                 Bloqueada a las {sessionLockedAt ? new Date(sessionLockedAt).toLocaleTimeString('es-CO', { hour: '2-digit', minute: '2-digit' }) : '-'}
               </p>
             </div>
             <button
               id="btn-unlock-session"
               onClick={() => unlockSession()}
-              className="py-1.5 px-3 bg-rose-500 hover:bg-rose-600 text-white font-extrabold text-[9px] rounded-xl transition-all"
+              className="py-2 px-3.5 bg-rose-700 hover:bg-rose-800 text-white font-extrabold text-xs rounded-xl transition-all"
             >
               Desbloquear
             </button>
@@ -571,26 +363,26 @@ export default function SettingsPage() {
 
         {/* Bloqueo por inactividad */}
         <div className="flex flex-col gap-3">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-3">
             <div>
-              <p id="etiqueta-autolock" className="text-[11px] font-extrabold text-slate-800">Bloqueo por inactividad</p>
-              <p className="text-[9px] text-slate-500 leading-normal">Bloquea la sesión automáticamente si el usuario no interactúa.</p>
+              <p id="etiqueta-autolock" className="text-sm font-extrabold text-slate-900">Bloqueo por inactividad</p>
+              <p className="text-xs text-slate-600 font-semibold leading-normal">Bloquea la sesión automáticamente si el usuario no interactúa.</p>
             </div>
             <button
               id="btn-toggle-autolock"
               aria-labelledby="etiqueta-autolock"
               onClick={() => setAutoLockEnabled(!autoLockEnabled)}
-              className={`relative w-10 h-5.5 rounded-full transition-colors duration-200 flex-shrink-0 ${autoLockEnabled ? 'bg-teal-500' : 'bg-slate-200'}`}
+              className={`relative w-11 h-6 rounded-full transition-colors duration-200 flex-shrink-0 ${autoLockEnabled ? 'bg-teal-700' : 'bg-slate-200'}`}
               role="switch"
               aria-checked={autoLockEnabled}
             >
-              <span className={`absolute top-0.5 h-4.5 w-4.5 rounded-full bg-white shadow transition-transform duration-200 ${autoLockEnabled ? 'translate-x-5' : 'translate-x-0.5'}`} />
+              <span className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-transform duration-200 ${autoLockEnabled ? 'translate-x-5' : 'translate-x-0.5'}`} />
             </button>
           </div>
           {autoLockEnabled && (
             <div className="flex items-center gap-2 pl-1">
-              <Timer className="h-3.5 w-3.5 text-slate-500 flex-shrink-0" />
-              <label htmlFor="autolock-minutes" className="text-[10px] font-semibold text-slate-500 flex-shrink-0">Minutos de inactividad:</label>
+              <Timer className="h-4 w-4 text-slate-600 flex-shrink-0" />
+              <label htmlFor="autolock-minutes" className="text-xs font-semibold text-slate-700 flex-shrink-0">Minutos de inactividad:</label>
               <input
                 id="autolock-minutes"
                 type="number"
@@ -598,58 +390,58 @@ export default function SettingsPage() {
                 max={120}
                 value={autoLockMinutes}
                 onChange={e => setAutoLockMinutes(Math.max(1, parseInt(e.target.value) || 15))}
-                className="w-16 px-2 py-1 text-[10px] font-bold border border-slate-200 rounded-lg text-slate-700 focus:outline-none focus:ring-1 focus:ring-teal-400"
+                className="w-20 px-2.5 py-1.5 text-sm font-bold border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-500"
               />
-              <span className="text-[9px] text-slate-500 font-semibold">min</span>
+              <span className="text-xs text-slate-700 font-semibold">min</span>
             </div>
           )}
         </div>
 
-        <hr className="border-slate-50" />
+        <hr className="border-slate-100" />
 
         {/* Cierre lógico nocturno */}
         <div className="flex flex-col gap-3">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-3">
             <div>
-              <p id="etiqueta-nightlock" className="text-[11px] font-extrabold text-slate-800">Cierre lógico nocturno</p>
-              <p className="text-[9px] text-slate-500 leading-normal">Bloquea automáticamente la sesión durante una ventana horaria configurada.</p>
+              <p id="etiqueta-nightlock" className="text-sm font-extrabold text-slate-900">Cierre lógico nocturno</p>
+              <p className="text-xs text-slate-600 font-semibold leading-normal">Bloquea automáticamente la sesión durante una ventana horaria configurada.</p>
             </div>
             <button
               id="btn-toggle-nightlock"
               aria-labelledby="etiqueta-nightlock"
               onClick={() => setNightLockEnabled(!nightLockEnabled)}
-              className={`relative w-10 h-5.5 rounded-full transition-colors duration-200 flex-shrink-0 ${nightLockEnabled ? 'bg-indigo-500' : 'bg-slate-200'}`}
+              className={`relative w-11 h-6 rounded-full transition-colors duration-200 flex-shrink-0 ${nightLockEnabled ? 'bg-indigo-700' : 'bg-slate-200'}`}
               role="switch"
               aria-checked={nightLockEnabled}
             >
-              <span className={`absolute top-0.5 h-4.5 w-4.5 rounded-full bg-white shadow transition-transform duration-200 ${nightLockEnabled ? 'translate-x-5' : 'translate-x-0.5'}`} />
+              <span className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-transform duration-200 ${nightLockEnabled ? 'translate-x-5' : 'translate-x-0.5'}`} />
             </button>
           </div>
           {nightLockEnabled && (
             <div className="flex flex-col gap-2 pl-1">
               <div className="flex items-center gap-2">
-                <Clock className="h-3.5 w-3.5 text-slate-500 flex-shrink-0" />
-                <label htmlFor="nightlock-start" className="text-[10px] font-semibold text-slate-500 w-20 flex-shrink-0">Inicio bloqueo:</label>
+                <Clock className="h-4 w-4 text-slate-600 flex-shrink-0" />
+                <label htmlFor="nightlock-start" className="text-xs font-semibold text-slate-700 w-24 flex-shrink-0">Inicio bloqueo:</label>
                 <input
                   id="nightlock-start"
                   type="time"
                   value={nightLockStart}
                   onChange={e => setNightLockStart(e.target.value)}
-                  className="px-2 py-1 text-[10px] font-bold border border-slate-200 rounded-lg text-slate-700 focus:outline-none focus:ring-1 focus:ring-indigo-400"
+                  className="px-2.5 py-1.5 text-sm font-bold border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
                 />
               </div>
               <div className="flex items-center gap-2">
-                <Clock className="h-3.5 w-3.5 text-slate-500 flex-shrink-0" />
-                <label htmlFor="nightlock-end" className="text-[10px] font-semibold text-slate-500 w-20 flex-shrink-0">Fin bloqueo:</label>
+                <Clock className="h-4 w-4 text-slate-600 flex-shrink-0" />
+                <label htmlFor="nightlock-end" className="text-xs font-semibold text-slate-700 w-24 flex-shrink-0">Fin bloqueo:</label>
                 <input
                   id="nightlock-end"
                   type="time"
                   value={nightLockEnd}
                   onChange={e => setNightLockEnd(e.target.value)}
-                  className="px-2 py-1 text-[10px] font-bold border border-slate-200 rounded-lg text-slate-700 focus:outline-none focus:ring-1 focus:ring-indigo-400"
+                  className="px-2.5 py-1.5 text-sm font-bold border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
                 />
               </div>
-              <p className="text-[9px] text-indigo-500 font-semibold pl-6">
+              <p className="text-xs text-indigo-800 font-semibold pl-6">
                 La sesión se bloqueará automáticamente entre las {nightLockStart} y las {nightLockEnd}.
               </p>
             </div>
@@ -664,8 +456,8 @@ export default function SettingsPage() {
           <ShieldCheck className="h-5 w-5" />
         </div>
         <div>
-          <h4 className="text-xs font-extrabold text-slate-800 leading-tight mb-1">Instálala en tu celular o computador</h4>
-          <p className="text-[11px] text-slate-600 font-semibold leading-relaxed">
+          <h4 className="text-sm font-extrabold text-slate-900 leading-tight mb-1">Instálala en tu celular o computador</h4>
+          <p className="text-xs text-slate-700 font-semibold leading-relaxed">
             En el menú del navegador, elige <strong>«Instalar aplicación»</strong> o <strong>«Agregar a la pantalla de inicio»</strong>.
             El expediente vive en la hoja de tu familia, así que entras desde cualquier dispositivo y ves lo mismo.
           </p>
@@ -677,10 +469,10 @@ export default function SettingsPage() {
       <details id="herramientas-avanzadas" className="group bg-white rounded-3xl border border-slate-100 shadow-sm">
         <summary className="cursor-pointer list-none p-5 flex items-center justify-between gap-3 rounded-3xl focus-visible:outline-2 focus-visible:outline-teal-600">
           <span className="flex items-center gap-3">
-            <Database aria-hidden="true" className="h-5 w-5 text-slate-500" />
+            <Database aria-hidden="true" className="h-5 w-5 text-slate-600" />
             <span>
-              <span className="block text-xs font-extrabold text-slate-800">Herramientas avanzadas</span>
-              <span className="block text-[11px] text-slate-600 font-semibold mt-0.5">Diagnóstico, copias de seguridad y datos de este dispositivo</span>
+              <span className="block text-sm font-extrabold text-slate-900">Herramientas avanzadas</span>
+              <span className="block text-xs text-slate-600 font-semibold mt-0.5">Diagnóstico, copias de seguridad y datos de este dispositivo</span>
             </span>
           </span>
           <ChevronDown aria-hidden="true" className="h-4.5 w-4.5 text-slate-500 transition-transform group-open:rotate-180" />
@@ -697,64 +489,64 @@ export default function SettingsPage() {
                   <Database className="h-5 w-5" />
                 </div>
                 <div>
-                  <h4 className="font-extrabold text-sm text-slate-800 tracking-tight">Diagnóstico y Salud de Datos</h4>
-                  <p className="text-[10px] text-slate-500 font-semibold">Cuántos registros tiene este dispositivo y si son coherentes entre sí.</p>
+                  <h4 className="font-extrabold text-sm text-slate-900 tracking-tight">Diagnóstico y Salud de Datos</h4>
+                  <p className="text-xs text-slate-600 font-semibold">Cuántos registros tiene este dispositivo y si son coherentes entre sí.</p>
                 </div>
               </div>
               
               {integrityReport ? (
-                <span className={`text-[10px] font-black px-3 py-1 rounded-full border uppercase leading-none ${
-                  integrityReport.status === 'ok' ? 'bg-emerald-50 text-emerald-700 border-emerald-100' :
-                  integrityReport.status === 'warnings' ? 'bg-amber-50 text-amber-700 border-amber-100' :
-                  'bg-rose-50 text-rose-700 border-rose-100'
+                <span className={`text-xs font-black px-3 py-1 rounded-full border uppercase leading-none ${
+                  integrityReport.status === 'ok' ? 'bg-emerald-50 text-emerald-800 border-emerald-200' :
+                  integrityReport.status === 'warnings' ? 'bg-amber-50 text-amber-800 border-amber-200' :
+                  'bg-rose-50 text-rose-800 border-rose-200'
                 }`}>
                   Integridad: {integrityReport.status === 'ok' ? 'Correcto' :
                                integrityReport.status === 'warnings' ? 'Advertencias' : 'Errores'}
                 </span>
               ) : (
-                <span className="text-[10px] font-bold px-3 py-1 rounded-full bg-slate-50 text-slate-500 border border-slate-200 uppercase leading-none">
+                <span className="text-xs font-bold px-3 py-1 rounded-full bg-slate-50 text-slate-700 border border-slate-200 uppercase leading-none">
                   Sin verificar
                 </span>
               )}
             </div>
 
-            <hr className="border-slate-50" />
+            <hr className="border-slate-100" />
 
             {/* Grid de Cantidades */}
             <div>
-              <span className="text-[10px] font-black text-slate-500 uppercase tracking-wide block mb-3">Registros en memoria local</span>
+              <span className="text-xs font-black text-slate-700 uppercase tracking-wide block mb-3">Registros en memoria local</span>
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-                <div className="p-3 bg-slate-50 rounded-2xl border border-slate-100/50 flex flex-col justify-between">
-                  <span className="text-[9px] font-bold text-slate-500 uppercase leading-none mb-1">Miembros</span>
-                  <div className="mt-1 flex items-baseline gap-1.5">
-                    <span className="text-lg font-black text-slate-800 leading-none">{totalMembers}</span>
-                    <span className="text-[8px] font-semibold text-slate-500 leading-none">({activeMembers} act / {inactiveMembers} inact)</span>
+                <div className="p-3 bg-slate-50 rounded-2xl border border-slate-200/60 flex flex-col justify-between">
+                  <span className="text-xs font-bold text-slate-600 uppercase leading-none mb-1">Miembros</span>
+                  <div className="mt-1 flex items-baseline gap-1.5 flex-wrap">
+                    <span className="text-lg font-black text-slate-900 leading-none">{totalMembers}</span>
+                    <span className="text-xs font-semibold text-slate-600 leading-none">({activeMembers} act / {inactiveMembers} inact)</span>
                   </div>
                 </div>
 
-                <div className="p-3 bg-slate-50 rounded-2xl border border-slate-100/50 flex flex-col justify-between">
-                  <span className="text-[9px] font-bold text-slate-500 uppercase leading-none mb-1">Citas médicas</span>
-                  <span className="text-lg font-black text-slate-800 leading-none mt-1">{totalAppointments}</span>
+                <div className="p-3 bg-slate-50 rounded-2xl border border-slate-200/60 flex flex-col justify-between">
+                  <span className="text-xs font-bold text-slate-600 uppercase leading-none mb-1">Citas médicas</span>
+                  <span className="text-lg font-black text-slate-900 leading-none mt-1">{totalAppointments}</span>
                 </div>
 
-                <div className="p-3 bg-slate-50 rounded-2xl border border-slate-100/50 flex flex-col justify-between">
-                  <span className="text-[9px] font-bold text-slate-500 uppercase leading-none mb-1">Documentos clínicos</span>
-                  <span className="text-lg font-black text-slate-800 leading-none mt-1">{totalDocs}</span>
+                <div className="p-3 bg-slate-50 rounded-2xl border border-slate-200/60 flex flex-col justify-between">
+                  <span className="text-xs font-bold text-slate-600 uppercase leading-none mb-1">Documentos clínicos</span>
+                  <span className="text-lg font-black text-slate-900 leading-none mt-1">{totalDocs}</span>
                 </div>
 
-                <div className="p-3 bg-slate-50 rounded-2xl border border-slate-100/50 flex flex-col justify-between">
-                  <span className="text-[9px] font-bold text-slate-500 uppercase leading-none mb-1">Órdenes Médicas</span>
-                  <span className="text-lg font-black text-slate-800 leading-none mt-1">{totalOrders}</span>
+                <div className="p-3 bg-slate-50 rounded-2xl border border-slate-200/60 flex flex-col justify-between">
+                  <span className="text-xs font-bold text-slate-600 uppercase leading-none mb-1">Órdenes Médicas</span>
+                  <span className="text-lg font-black text-slate-900 leading-none mt-1">{totalOrders}</span>
                 </div>
 
-                <div className="p-3 bg-slate-50 rounded-2xl border border-slate-100/50 flex flex-col justify-between">
-                  <span className="text-[9px] font-bold text-slate-500 uppercase leading-none mb-1">Medicamentos</span>
-                  <span className="text-lg font-black text-slate-800 leading-none mt-1">{totalMeds}</span>
+                <div className="p-3 bg-slate-50 rounded-2xl border border-slate-200/60 flex flex-col justify-between">
+                  <span className="text-xs font-bold text-slate-600 uppercase leading-none mb-1">Medicamentos</span>
+                  <span className="text-lg font-black text-slate-900 leading-none mt-1">{totalMeds}</span>
                 </div>
 
-                <div className="p-3 bg-slate-50 rounded-2xl border border-slate-100/50 flex flex-col justify-between">
-                  <span className="text-[9px] font-bold text-slate-500 uppercase leading-none mb-1">Tomas pendientes hoy</span>
-                  <span className={`text-lg font-black leading-none mt-1 ${pendingDoses > 0 ? 'text-teal-700' : 'text-slate-850'}`}>{pendingDoses}</span>
+                <div className="p-3 bg-slate-50 rounded-2xl border border-slate-200/60 flex flex-col justify-between">
+                  <span className="text-xs font-bold text-slate-600 uppercase leading-none mb-1">Tomas pendientes hoy</span>
+                  <span className={`text-lg font-black leading-none mt-1 ${pendingDoses > 0 ? 'text-teal-700' : 'text-slate-900'}`}>{pendingDoses}</span>
                 </div>
               </div>
             </div>
@@ -772,16 +564,16 @@ export default function SettingsPage() {
                   }, 600);
                 }}
                 disabled={isCheckingIntegrity}
-                className="w-full h-10 bg-teal-700 hover:bg-teal-800 active:bg-teal-900 text-white font-extrabold text-xs rounded-xl flex items-center justify-center gap-2 transition-colors shadow-sm disabled:opacity-75"
+                className="w-full h-11 bg-teal-700 hover:bg-teal-800 active:bg-teal-900 text-white font-extrabold text-sm rounded-xl flex items-center justify-center gap-2 transition-colors shadow-sm disabled:opacity-75"
               >
                 {isCheckingIntegrity ? (
                   <>
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    <Loader2 className="h-4 w-4 animate-spin" />
                     <span>Validando consistencia de datos...</span>
                   </>
                 ) : (
                   <>
-                    <ShieldCheck className="h-3.5 w-3.5" />
+                    <ShieldCheck className="h-4 w-4" />
                     <span>Validar Integridad de Datos</span>
                   </>
                 )}
@@ -789,10 +581,10 @@ export default function SettingsPage() {
 
               {/* Resultados de la validación */}
               {integrityReport && (
-                <div className={`p-4 rounded-2xl border flex flex-col gap-2 font-semibold text-[10px] ${
-                  integrityReport.status === 'ok' ? 'bg-emerald-50/50 border-emerald-100/60 text-emerald-800' :
-                  integrityReport.status === 'warnings' ? 'bg-amber-50/50 border-amber-100/60 text-amber-800' :
-                  'bg-rose-50/50 border-rose-100/60 text-rose-800'
+                <div className={`p-4 rounded-2xl border flex flex-col gap-2 font-semibold text-xs ${
+                  integrityReport.status === 'ok' ? 'bg-emerald-50/70 border-emerald-200 text-emerald-900' :
+                  integrityReport.status === 'warnings' ? 'bg-amber-50/70 border-amber-200 text-amber-900' :
+                  'bg-rose-50/70 border-rose-200 text-rose-900'
                 }`}>
                   <div className="flex items-center gap-2">
                     {integrityReport.status === 'ok' ? (
@@ -800,7 +592,7 @@ export default function SettingsPage() {
                     ) : (
                       <AlertCircle className="h-4.5 w-4.5 text-amber-700 flex-shrink-0" />
                     )}
-                    <span className="font-bold text-[11px] block">
+                    <span className="font-bold text-sm block">
                       {integrityReport.status === 'ok' && '¡Excelente! No se encontraron problemas de consistencia en tus datos.'}
                       {integrityReport.status === 'warnings' && 'Sugerencias de integridad encontradas (Advertencias)'}
                       {integrityReport.status === 'errors' && 'Conflictos críticos detectados (Errores)'}
@@ -809,8 +601,8 @@ export default function SettingsPage() {
                   
                   {integrityReport.errors.length > 0 && (
                     <div className="mt-1 flex flex-col gap-1">
-                      <span className="font-bold text-[9px] uppercase text-rose-700">Errores:</span>
-                      <ul className="list-disc pl-4 space-y-1 text-rose-700 text-[9.5px]">
+                      <span className="font-bold text-xs uppercase text-rose-800">Errores:</span>
+                      <ul className="list-disc pl-4 space-y-1 text-rose-800 text-xs">
                         {integrityReport.errors.map((err: string, idx: number) => (
                           <li key={idx}>{err}</li>
                         ))}
@@ -820,8 +612,8 @@ export default function SettingsPage() {
 
                   {integrityReport.warnings.length > 0 && (
                     <div className="mt-1 flex flex-col gap-1">
-                      <span className="font-bold text-[9px] uppercase text-amber-700">Advertencias:</span>
-                      <ul className="list-disc pl-4 space-y-1 text-amber-700 text-[9.5px]">
+                      <span className="font-bold text-xs uppercase text-amber-800">Advertencias:</span>
+                      <ul className="list-disc pl-4 space-y-1 text-amber-800 text-xs">
                         {integrityReport.warnings.map((warn: string, idx: number) => (
                           <li key={idx}>{warn}</li>
                         ))}
@@ -829,7 +621,7 @@ export default function SettingsPage() {
                     </div>
                   )}
                   
-                  <div className="text-[8px] text-slate-500 font-bold border-t border-slate-200/30 pt-2 mt-1">
+                  <div className="text-xs text-slate-600 font-bold border-t border-slate-200 pt-2 mt-1">
                     Verificado el: {new Date(integrityReport.checkedAt).toLocaleString('es-CO')}
                   </div>
                 </div>
@@ -845,12 +637,12 @@ export default function SettingsPage() {
         {/* Backup JSON */}
         <div className="flex flex-col gap-3">
           <div className="flex items-center gap-3">
-            <div className="p-2 bg-indigo-50 text-indigo-600 rounded-xl">
+            <div className="p-2 bg-indigo-50 text-indigo-700 rounded-xl">
               <Download className="h-4.5 w-4.5" />
             </div>
             <div>
-              <h5 className="text-xs font-extrabold text-slate-800 leading-tight">Copia de Seguridad</h5>
-              <p className="text-[10px] text-slate-500 font-semibold leading-none mt-1">Exporta o importa el expediente clínico familiar en JSON</p>
+              <h5 className="text-sm font-extrabold text-slate-900 leading-tight">Copia de Seguridad</h5>
+              <p className="text-xs text-slate-600 font-semibold leading-snug mt-0.5">Exporta o importa el expediente clínico familiar en JSON</p>
             </div>
           </div>
           
@@ -866,7 +658,7 @@ export default function SettingsPage() {
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-1">
             <button
               onClick={exportState}
-              className="h-10 bg-indigo-50 hover:bg-indigo-100 active:bg-indigo-200 text-indigo-700 font-extrabold text-xs rounded-xl flex items-center justify-center gap-2 transition-colors border border-indigo-100 shadow-sm"
+              className="h-11 bg-indigo-50 hover:bg-indigo-100 active:bg-indigo-200 text-indigo-800 font-extrabold text-sm rounded-xl flex items-center justify-center gap-2 transition-colors border border-indigo-200 shadow-sm"
             >
               <Download className="h-4 w-4" />
               <span>Exportar Copia (.json)</span>
@@ -876,7 +668,7 @@ export default function SettingsPage() {
               onClick={() => {
                 document.getElementById('import-backup-file-input')?.click();
               }}
-              className="h-10 bg-white hover:bg-slate-50 text-indigo-750 font-extrabold text-xs rounded-xl flex items-center justify-center gap-2 transition-colors border border-indigo-100 shadow-sm"
+              className="h-11 bg-white hover:bg-slate-50 text-indigo-800 font-extrabold text-sm rounded-xl flex items-center justify-center gap-2 transition-colors border border-indigo-200 shadow-sm"
             >
               <Download className="h-4 w-4 rotate-180" />
               <span>Importar Copia (.json)</span>
@@ -887,15 +679,15 @@ export default function SettingsPage() {
           </section>
 
           <section className="flex flex-col gap-3 border-t border-slate-100 pt-5">
-            <h4 className="text-xs font-extrabold text-slate-800">Retención de citas antiguas</h4>
+            <h4 className="text-sm font-extrabold text-slate-900">Retención de citas antiguas</h4>
         <div className="flex flex-col gap-3">
           <div className="flex items-start gap-3">
             <div className="p-2 bg-rose-50 text-rose-700 rounded-xl shrink-0 mt-0.5">
               <Clock className="h-4.5 w-4.5" />
             </div>
             <div>
-              <h5 className="text-xs font-extrabold text-slate-800 leading-tight">Políticas de Depuración de Citas</h5>
-              <div className="text-[10px] text-slate-500 font-semibold leading-normal mt-1 space-y-1">
+              <h5 className="text-sm font-extrabold text-slate-900 leading-tight">Políticas de Depuración de Citas</h5>
+              <div className="text-xs text-slate-600 font-semibold leading-normal mt-1 space-y-1">
                 <p>• Citas completadas: Depuradas 2 años después de finalizar.</p>
                 <p>• Citas no completadas: Depuradas 1 año después del agendamiento.</p>
               </div>
@@ -903,22 +695,22 @@ export default function SettingsPage() {
           </div>
 
           {/* Metrics list */}
-          <div className="grid grid-cols-3 gap-2.5 mt-1 select-none">
-            <div className="bg-slate-50 p-2.5 rounded-xl border border-slate-100/60 text-center flex flex-col gap-0.5">
-              <span className="text-[8px] font-extrabold text-slate-500 uppercase leading-none">Citas Activas</span>
-              <strong className="text-sm font-black text-slate-700 leading-none mt-1">{activeApptsCount}</strong>
+          <div className="grid grid-cols-3 gap-2.5 mt-1">
+            <div className="bg-slate-50 p-3 rounded-xl border border-slate-200/60 text-center flex flex-col gap-0.5">
+              <span className="text-xs font-extrabold text-slate-600 uppercase leading-none">Citas Activas</span>
+              <strong className="text-base font-black text-slate-800 leading-none mt-1">{activeApptsCount}</strong>
             </div>
-            <div className="bg-slate-50 p-2.5 rounded-xl border border-slate-100/60 text-center flex flex-col gap-0.5">
-              <span className="text-[8px] font-extrabold text-slate-500 uppercase leading-none">Depuradas</span>
-              <strong className="text-sm font-black text-slate-700 leading-none mt-1">{purgedApptsCount}</strong>
+            <div className="bg-slate-50 p-3 rounded-xl border border-slate-200/60 text-center flex flex-col gap-0.5">
+              <span className="text-xs font-extrabold text-slate-600 uppercase leading-none">Depuradas</span>
+              <strong className="text-base font-black text-slate-800 leading-none mt-1">{purgedApptsCount}</strong>
             </div>
-            <div className="bg-slate-50 p-2.5 rounded-xl border border-slate-100/60 text-center flex flex-col gap-0.5">
-              <span className="text-[8px] font-extrabold text-slate-500 uppercase leading-none">Elegibles</span>
-              <strong className={`text-sm font-black leading-none mt-1 ${eligibleCount > 0 ? 'text-amber-700' : 'text-slate-700'}`}>{eligibleCount}</strong>
+            <div className="bg-slate-50 p-3 rounded-xl border border-slate-200/60 text-center flex flex-col gap-0.5">
+              <span className="text-xs font-extrabold text-slate-600 uppercase leading-none">Elegibles</span>
+              <strong className={`text-base font-black leading-none mt-1 ${eligibleCount > 0 ? 'text-amber-800' : 'text-slate-800'}`}>{eligibleCount}</strong>
             </div>
           </div>
 
-          <p className="text-[9px] font-semibold leading-relaxed text-amber-700 bg-amber-50 p-2.5 rounded-xl border border-amber-100/60">
+          <p className="text-xs font-semibold leading-relaxed text-amber-900 bg-amber-50 p-3 rounded-xl border border-amber-200">
             <span>⚠ Advertencia: La depuración de citas realiza un borrado lógico ocultando los registros del expediente. Los eventos en tu Google Calendar y archivos asociados en Drive <strong>no</strong> se borrarán. Te recomendamos exportar a JSON antes de depurar.</span>
           </p>
 
@@ -927,7 +719,7 @@ export default function SettingsPage() {
               runAppointmentRetentionCleanup();
               avisar('Limpieza de citas ejecutada.');
             }}
-            className="w-full h-10 bg-rose-600 hover:bg-rose-700 active:bg-rose-800 text-white font-extrabold text-xs rounded-xl flex items-center justify-center gap-2 transition-colors shadow-sm"
+            className="w-full h-11 bg-rose-700 hover:bg-rose-800 active:bg-rose-900 text-white font-extrabold text-sm rounded-xl flex items-center justify-center gap-2 transition-colors shadow-sm"
           >
             <span>Ejecutar limpieza de historial</span>
           </button>
@@ -938,12 +730,12 @@ export default function SettingsPage() {
         {/* Database state tools */}
         <div className="flex flex-col gap-3">
           <div className="flex items-center gap-3">
-            <div className="p-2 bg-slate-100 text-slate-600 rounded-xl">
+            <div className="p-2 bg-slate-100 text-slate-700 rounded-xl">
               <Database className="h-4.5 w-4.5" />
             </div>
             <div>
-              <h5 className="text-xs font-extrabold text-slate-800 leading-tight">Almacenamiento Local</h5>
-              <p className="text-[10px] text-slate-500 font-semibold leading-none mt-1">Lo que guarda este navegador. La hoja de la familia no se toca.</p>
+              <h5 className="text-sm font-extrabold text-slate-900 leading-tight">Almacenamiento Local</h5>
+              <p className="text-xs text-slate-600 font-semibold leading-snug mt-0.5">Lo que guarda este navegador. La hoja de la familia no se toca.</p>
             </div>
           </div>
           
@@ -1036,10 +828,10 @@ export default function SettingsPage() {
               real, quién puede qué lo decide ACCESO, no este selector. */}
           {origenDatos === 'DEMO' && (
             <section className="flex flex-col gap-3 border-t border-slate-100 pt-5">
-              <h4 className="text-xs font-extrabold text-slate-800">Simulador de roles (demostración)</h4>
-        <div className="p-3.5 bg-slate-50 rounded-2xl border border-slate-100 flex flex-col gap-3.5 font-semibold text-[10px] text-slate-500">
+              <h4 className="text-sm font-extrabold text-slate-900">Simulador de roles (demostración)</h4>
+        <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200 flex flex-col gap-3.5 font-semibold text-xs text-slate-700">
           <div className="flex flex-col gap-1.5">
-            <label htmlFor="simulador-rol" className="text-[9px] font-extrabold text-slate-600 uppercase">Rol del portal actual</label>
+            <label htmlFor="simulador-rol" className="text-xs font-extrabold text-slate-700 uppercase">Rol del portal actual</label>
             <select
               id="simulador-rol"
               value={simulatedRole || 'FAMILY_ADMIN'}
@@ -1048,7 +840,7 @@ export default function SettingsPage() {
                 setSimulatedRole(val === 'FAMILY_ADMIN' ? null : val as any);
                 avisar(`Rol simulado cambiado a: ${val}.`);
               }}
-              className="h-10 px-3 bg-white border border-slate-200 focus:border-teal-500 rounded-xl text-xs font-semibold text-slate-900 outline-none text-slate-900"
+              className="h-11 px-3 bg-white border border-slate-200 focus:border-teal-500 rounded-xl text-sm font-semibold text-slate-900 outline-none"
             >
               <option value="FAMILY_ADMIN">Administrador Familiar (Completo)</option>
               <option value="MEMBER_SELF">Miembro Familiar Propio (MEMBER_SELF)</option>
@@ -1057,7 +849,7 @@ export default function SettingsPage() {
           </div>
 
           <div className="flex flex-col gap-1.5">
-            <label htmlFor="ajustes-correo-de-simulacion" className="text-[9px] font-extrabold text-slate-600 uppercase">Correo de simulación</label>
+            <label htmlFor="ajustes-correo-de-simulacion" className="text-xs font-extrabold text-slate-700 uppercase">Correo de simulación</label>
             <div className="flex gap-2">
               <input
                 id="ajustes-correo-de-simulacion"
@@ -1068,17 +860,17 @@ export default function SettingsPage() {
                   const val = e.target.value;
                   setSimulatedEmail(val.trim() || null);
                 }}
-                className="flex-1 h-10 px-3 bg-white border border-slate-200 focus:border-teal-500 rounded-xl text-xs font-semibold text-slate-900 outline-none text-slate-900"
+                className="flex-1 h-11 px-3 bg-white border border-slate-200 focus:border-teal-500 rounded-xl text-sm font-semibold text-slate-900 outline-none"
               />
               <button
                 type="button"
                 onClick={() => avisar('Correo de simulación establecido.')}
-                className="h-10 px-4 bg-teal-700 hover:bg-teal-800 active:bg-teal-900 text-white font-extrabold text-xs rounded-xl transition-colors shrink-0"
+                className="h-11 px-4 bg-teal-700 hover:bg-teal-800 active:bg-teal-900 text-white font-extrabold text-sm rounded-xl transition-colors shrink-0"
               >
                 Aplicar
               </button>
             </div>
-            <p className="text-[8px] text-slate-500 mt-0.5">
+            <p className="text-xs text-slate-600 mt-0.5 leading-relaxed">
               Si el correo coincide con un miembro activo que tiene habilitado el acceso, la app limitará su vista y permisos automáticamente al guardar los cambios o recargar la pestaña.
             </p>
           </div>
@@ -1094,22 +886,22 @@ export default function SettingsPage() {
           type="button"
           onClick={() => setShowLegal(!showLegal)}
           aria-expanded={showLegal}
-          className="flex items-center justify-between w-full focus:outline-none"
+          className="flex items-center justify-between w-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-700 rounded-xl"
         >
-          <div className="flex items-center gap-3 text-slate-800">
-            <ShieldCheck aria-hidden="true" className="h-5 w-5 text-slate-500" />
-            <span className="text-xs font-extrabold">Privacidad y aviso médico</span>
+          <div className="flex items-center gap-3 text-slate-900">
+            <ShieldCheck aria-hidden="true" className="h-5 w-5 text-slate-600" />
+            <span className="text-sm font-extrabold">Privacidad y aviso médico</span>
           </div>
-          {showLegal ? <ChevronUp aria-hidden="true" className="h-4.5 w-4.5 text-slate-500" /> : <ChevronDown aria-hidden="true" className="h-4.5 w-4.5 text-slate-500" />}
+          {showLegal ? <ChevronUp aria-hidden="true" className="h-4.5 w-4.5 text-slate-600" /> : <ChevronDown aria-hidden="true" className="h-4.5 w-4.5 text-slate-600" />}
         </button>
 
         {showLegal && (
-          <div className="flex flex-col gap-3 mt-2 text-[11px] text-slate-600 leading-relaxed font-semibold">
+          <div className="flex flex-col gap-3 mt-2 text-xs text-slate-700 leading-relaxed font-semibold">
             <p>
               Todo el expediente vive en <strong>la hoja de Google de tu familia</strong>, en la cuenta del titular. No hay
               servidores de terceros: la aplicación habla directamente con el Apps Script de esa hoja.
             </p>
-            <div className="bg-slate-50 p-3.5 rounded-2xl border border-slate-100 flex flex-col gap-2 text-[11px] text-slate-600">
+            <div className="bg-slate-50 p-3.5 rounded-2xl border border-slate-200 flex flex-col gap-2 text-xs text-slate-700">
               <p>
                 <strong>• Google Sheets:</strong> es la base de datos. Cada cambio se añade como una fila nueva; nada se borra, las bajas son lógicas.
               </p>
@@ -1123,7 +915,7 @@ export default function SettingsPage() {
                 <strong>• Sesión:</strong> se mantiene con un ticket que firma tu propia hoja y que <strong>no contiene tu correo ni tu nombre</strong>. Dura 30 días y se renueva solo; cerrar sesión lo borra de este dispositivo, y quitar a alguien de los accesos lo deja fuera al instante.
               </p>
             </div>
-            <p className="italic text-rose-700 border-t border-slate-100 pt-2 mt-1">
+            <p className="italic text-rose-800 border-t border-slate-100 pt-2 mt-1">
               Aviso médico: la información y los recordatorios de esta aplicación son organizativos. No reemplazan el diagnóstico, el tratamiento ni las prescripciones de un profesional de la salud.
             </p>
           </div>
@@ -1137,11 +929,11 @@ export default function SettingsPage() {
         onClick={() => solicitarCierreDeSesion()}
         className="w-full py-3.5 bg-rose-700 hover:bg-rose-800 active:bg-rose-900 text-white font-extrabold rounded-2xl flex flex-col items-center justify-center shadow-md shadow-rose-700/10 transition-colors duration-200"
       >
-        <span className="flex items-center gap-2">
+        <span className="flex items-center gap-2 text-sm">
           <LogOut aria-hidden="true" className="h-5 w-5" />
           <span>Cerrar sesión</span>
         </span>
-        <span className="text-[11px] font-semibold text-white mt-0.5">
+        <span className="text-xs font-semibold text-white mt-0.5">
           {' '}y borrar datos de este dispositivo. Lo que está en la hoja no se toca.
         </span>
       </button>

@@ -54,19 +54,13 @@ describe('ámbitos OAuth · lista cerrada', () => {
     for (const s of SCOPES_PERMITIDOS) expect(s).not.toContain('gmail');
   });
 
-  it('la lista es exactamente la esperada, ni uno más', () => {
-    // Si alguien añade un ámbito, esta prueba obliga a justificarlo aquí.
-    expect([...SCOPES_PERMITIDOS]).toEqual([
-      'profile',
-      'email',
-      'https://www.googleapis.com/auth/drive.file',
-      // `spreadsheets` salió al cerrar G4: la hoja de la familia la abre el
-      // Web App con su propio permiso, y los informes que crea la aplicación
-      // se escriben con `drive.file`. `drive.appdata` salió con G5: solo lo
-      // usaba la búsqueda de la hoja vieja, y el titular lo retiró de la
-      // pantalla de consentimiento.
-      'https://www.googleapis.com/auth/calendar.events',
-    ]);
+  it('la lista es exactamente la de identidad OIDC, sin scopes de datos en el navegador', () => {
+    // Fase 2 retiró `drive.file` y `calendar.events` del cliente web: Drive y
+    // Calendar pasan por el Web App GAS del titular, dejando a la PWA solo con
+    // identidad (`openid`, `profile`, `email`) apta para publicación `In production`.
+    expect([...SCOPES_PERMITIDOS]).toEqual(['openid', 'profile', 'email']);
+    expect(scopePermitido('https://www.googleapis.com/auth/drive.file')).toBe(false);
+    expect(scopePermitido('https://www.googleapis.com/auth/calendar.events')).toBe(false);
   });
 
   it('valida cadenas de ámbitos como las que recibe GIS', () => {

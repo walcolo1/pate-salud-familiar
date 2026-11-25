@@ -74,7 +74,7 @@ export default function HistoryPage() {
   };
 
   return (
-    <div className="flex flex-col gap-6 select-none pb-12">
+    <div className="flex flex-col gap-6 pb-12">
       
 
       {/* Header Info */}

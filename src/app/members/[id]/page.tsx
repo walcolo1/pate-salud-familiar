@@ -10,6 +10,8 @@ import { useApp } from '@/context/AppContext';
 import { useConfirmacion } from '@/context/Confirmacion';
 import { useAviso } from '@/context/Avisos';
 import { mensajeDeInvitacion } from '@/lib/mensajesInvitacion';
+import { normalizarEmail } from '@/lib/autenticacion';
+import { buscarAccesoPorCorreo } from '@/lib/permisosUi';
 import { 
   ArrowLeft, 
   Edit3, 
@@ -70,15 +72,16 @@ export default function MemberDetailPage() {
     revokeInvitation,
     refrescarInvitaciones,
     origenDatos,
+    capacidades,
   } = useApp();
   const confirmar = useConfirmacion();
   const avisar = useAviso();
 
-  // Bloque L · el estado del acceso es el de `ACCESO` en la hoja.
+  // Bloque L + Fase 4 · solo el TITULAR consulta `ACCESO` en la hoja.
   useEffect(() => {
-    if (origenDatos !== 'REAL') return;
+    if (origenDatos !== 'REAL' || !capacidades.puedeAdministrarAccesos) return;
     void refrescarInvitaciones();
-  }, [origenDatos, refrescarInvitaciones]);
+  }, [origenDatos, capacidades.puedeAdministrarAccesos, refrescarInvitaciones]);
 
   useEffect(() => {
     if (!isLoading && !user) {
@@ -225,7 +228,7 @@ export default function MemberDetailPage() {
   ];
 
   return (
-    <div className="flex flex-col gap-6 select-none pb-12">
+    <div className="flex flex-col gap-6 pb-12">
       
       {/* Navigation Header */}
       <section className="flex justify-between items-center">
@@ -236,13 +239,15 @@ export default function MemberDetailPage() {
           <ArrowLeft className="h-4 w-4" />
           <span>Volver</span>
         </Link>
-        <Link
-          href={`/members/${id}/edit`}
-          className="flex items-center gap-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-extrabold text-xs px-4 py-2.5 rounded-xl transition-all duration-200"
-        >
-          <Edit3 className="h-4 w-4" />
-          <span>Editar perfil</span>
-        </Link>
+        {capacidades.puedeCrearOEditarRegistros && (
+          <Link
+            href={`/members/${id}/edit`}
+            className="flex items-center gap-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-extrabold text-xs px-4 py-2.5 rounded-xl transition-all duration-200"
+          >
+            <Edit3 className="h-4 w-4" />
+            <span>Editar perfil</span>
+          </Link>
+        )}
       </section>
 
       {/* Member Profile Card */}
@@ -357,13 +362,13 @@ export default function MemberDetailPage() {
         })}
       </section>
 
-      {/* Portal de Acceso Familiar — Bloque L: estado real, leído de ACCESO */}
-      {member.email && (
+      {/* Portal de Acceso Familiar — Fase 4: exclusivo de TITULAR con normalizarEmail() */}
+      {member.email && capacidades.puedeAdministrarAccesos && (
         <>
           <h3 className="font-extrabold text-slate-800 text-sm tracking-wide uppercase px-1 mt-4">Portal de Acceso Familiar</h3>
           <section className="bg-white p-5 rounded-3xl border border-slate-100 shadow-sm flex flex-col gap-4">
             {(() => {
-              const acceso = invitations.find((i) => i.invitedEmail === member.email?.trim().toLowerCase());
+              const acceso = buscarAccesoPorCorreo(invitations, member.email);
               const estado = acceso?.status;
               const etiqueta =
                 estado === 'ACCEPTED' ? 'Activo' :
@@ -393,7 +398,7 @@ export default function MemberDetailPage() {
                         href={`/settings?invitar=${encodeURIComponent(member.id)}#invitaciones`}
                         className="flex-1 py-2.5 bg-teal-700 hover:bg-teal-800 text-white font-extrabold text-[11px] rounded-xl shadow-sm transition-colors text-center"
                       >
-                        {estado === 'PENDING' || estado === 'EXPIRED' ? 'Reenviar invitación' : 'Invitar por correo'}
+                        {estado === 'PENDING' || estado === 'EXPIRED' ? 'Reenviar invitación' : 'Invitar por correo y WhatsApp'}
                       </Link>
                       {puedeRetirar && (
                         <button
@@ -406,7 +411,7 @@ export default function MemberDetailPage() {
                             });
                             if (!ok || !member.email) return;
                             try {
-                              await revokeInvitation(member.email.trim().toLowerCase());
+                              await revokeInvitation(normalizarEmail(member.email));
                               avisar(`Acceso retirado a ${member.fullName}.`);
                             } catch (err) {
                               avisar(mensajeDeInvitacion(err));
@@ -420,7 +425,7 @@ export default function MemberDetailPage() {
                     </div>
                   ) : (
                     <p className="text-[11px] text-slate-600 font-semibold">
-                      En la demostración no se envían invitaciones. Con la hoja de tu familia, se invita desde Ajustes ▸ Invitaciones.
+                      En la demostración no se envían invitaciones. Con la hoja de tu familia, se invita desde Ajustes ▸ Accesos e Invitaciones.
                     </p>
                   )}
                 </>
@@ -479,60 +484,64 @@ export default function MemberDetailPage() {
         )}
       </section>
 
-      {/* Acciones de Administración */}
-      <h3 className="font-extrabold text-slate-800 text-sm tracking-wide uppercase px-1 mt-4">Acciones de Administración</h3>
-      <section className="bg-white p-5 rounded-3xl border border-slate-100 shadow-sm flex flex-col gap-3">
-        <div className="flex flex-wrap gap-2.5">
-          {(member.status || 'ACTIVE') !== 'INACTIVE' ? (
-            <button
-              onClick={async () => {
-                const aceptado = await confirmar({
-                  titulo: 'Inactivar familiar',
-                  descripcion: `${member.fullName} dejará de aparecer en las pantallas principales. Su historial clínico se conserva y puede reactivarse en cualquier momento.`,
-                  etiquetaConfirmar: 'Inactivar familiar',
-                  tono: 'primario',
-                });
-                if (aceptado) inactivateMember(member.id);
-              }}
-              className="flex-1 min-w-[140px] py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-extrabold text-xs rounded-xl shadow-sm transition-colors text-center"
-            >
-              Inactivar Familiar
-            </button>
-          ) : (
-            <button
-              onClick={() => {
-                reactivateMember(member.id);
-                avisar(`${member.fullName} ha sido reactivado.`);
-              }}
-              className="flex-1 min-w-[140px] py-2.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-extrabold text-xs rounded-xl border border-emerald-100 shadow-sm transition-colors text-center"
-            >
-              Reactivar Familiar
-            </button>
-          )}
+      {/* Acciones de Administración (solo TITULAR) */}
+      {capacidades.puedeGestionarMiembros && (
+        <>
+          <h3 className="font-extrabold text-slate-800 text-sm tracking-wide uppercase px-1 mt-4">Acciones de Administración</h3>
+          <section className="bg-white p-5 rounded-3xl border border-slate-100 shadow-sm flex flex-col gap-3">
+            <div className="flex flex-wrap gap-2.5">
+              {(member.status || 'ACTIVE') !== 'INACTIVE' ? (
+                <button
+                  onClick={async () => {
+                    const aceptado = await confirmar({
+                      titulo: 'Inactivar familiar',
+                      descripcion: `${member.fullName} dejará de aparecer en las pantallas principales. Su historial clínico se conserva y puede reactivarse en cualquier momento.`,
+                      etiquetaConfirmar: 'Inactivar familiar',
+                      tono: 'primario',
+                    });
+                    if (aceptado) inactivateMember(member.id);
+                  }}
+                  className="flex-1 min-w-[140px] py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-extrabold text-xs rounded-xl shadow-sm transition-colors text-center"
+                >
+                  Inactivar Familiar
+                </button>
+              ) : (
+                <button
+                  onClick={() => {
+                    reactivateMember(member.id);
+                    avisar(`${member.fullName} ha sido reactivado.`);
+                  }}
+                  className="flex-1 min-w-[140px] py-2.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-extrabold text-xs rounded-xl border border-emerald-100 shadow-sm transition-colors text-center"
+                >
+                  Reactivar Familiar
+                </button>
+              )}
 
-          <button
-            onClick={async () => {
-              const aceptado = await confirmar({
-                titulo: 'Eliminar familiar permanentemente',
-                descripcion: `Se borrará la ficha de ${member.fullName} de este dispositivo. Esta acción no se puede deshacer. Si tiene historial clínico asociado no podrá borrarse: inactívalo en su lugar.`,
-                etiquetaConfirmar: 'Eliminar definitivamente',
-                tono: 'peligro',
-              });
-              if (!aceptado) return;
-              if (deleteMember(member.id)) {
-                router.push('/members');
-              } else {
-                // Error recuperable: la ficha sigue ahí y la alternativa
-                // —inactivar— está a un botón de distancia.
-                avisar(`No se puede eliminar a ${member.fullName} porque tiene historial médico asociado (citas, vacunas, documentos, exámenes, etc.). Por favor, inactívalo en su lugar.`);
-              }
-            }}
-            className="flex-1 min-w-[140px] py-2.5 bg-rose-50 hover:bg-rose-100 text-rose-700 font-extrabold text-xs rounded-xl border border-rose-100 shadow-sm transition-colors text-center"
-          >
-            Eliminar Familiar
-          </button>
-        </div>
-      </section>
+              <button
+                onClick={async () => {
+                  const aceptado = await confirmar({
+                    titulo: 'Eliminar familiar permanentemente',
+                    descripcion: `Se borrará la ficha de ${member.fullName} de este dispositivo. Esta acción no se puede deshacer. Si tiene historial clínico asociado no podrá borrarse: inactívalo en su lugar.`,
+                    etiquetaConfirmar: 'Eliminar definitivamente',
+                    tono: 'peligro',
+                  });
+                  if (!aceptado) return;
+                  if (deleteMember(member.id)) {
+                    router.push('/members');
+                  } else {
+                    // Error recuperable: la ficha sigue ahí y la alternativa
+                    // —inactivar— está a un botón de distancia.
+                    avisar(`No se puede eliminar a ${member.fullName} porque tiene historial médico asociado (citas, vacunas, documentos, exámenes, etc.). Por favor, inactívalo en su lugar.`);
+                  }
+                }}
+                className="flex-1 min-w-[140px] py-2.5 bg-rose-50 hover:bg-rose-100 text-rose-700 font-extrabold text-xs rounded-xl border border-rose-100 shadow-sm transition-colors text-center"
+              >
+                Eliminar Familiar
+              </button>
+            </div>
+          </section>
+        </>
+      )}
 
     </div>
   );

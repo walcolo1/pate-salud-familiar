@@ -25,10 +25,42 @@ import { subActivo } from './hojaActual';
 import { VERSION_CONTRATO } from './router';
 import { VERSION_ESQUEMA } from './esquemaHoja';
 
+/**
+ * Versiones de contrato del backend aceptadas por la PWA (Fase 5).
+ *
+ * Aceptar `e7` además de `e8` garantiza que ninguna familia con su hoja ya
+ * desplegada quede bloqueada por `DESPLIEGUE_ANTIGUO`: sigue operando con
+ * compatibilidad retroactiva y recibe un aviso amable no bloqueante para
+ * actualizar `Pate.gs` cuando le convenga.
+ */
+export const VERSIONES_CONTRATO_COMPATIBLES: readonly string[] = ['e7', VERSION_CONTRATO];
+
+export interface EvaluacionCompatibilidad {
+  compatible: boolean;
+  requiereActualizacion: boolean;
+}
+
+export function evaluarCompatibilidadDespliegue(
+  version: string,
+  esquema: number,
+): EvaluacionCompatibilidad {
+  const limpia = String(version ?? '').trim();
+  if (!Number.isFinite(esquema) || esquema < VERSION_ESQUEMA) {
+    return { compatible: false, requiereActualizacion: false };
+  }
+  if (limpia === VERSION_CONTRATO) {
+    return { compatible: true, requiereActualizacion: false };
+  }
+  if (VERSIONES_CONTRATO_COMPATIBLES.includes(limpia)) {
+    return { compatible: true, requiereActualizacion: true };
+  }
+  return { compatible: false, requiereActualizacion: false };
+}
+
 export type MotivoRechazo = 'URL_INVALIDA' | 'NO_RESPONDE' | 'NO_ES_PATE' | 'DESPLIEGUE_ANTIGUO';
 
 export type ResultadoRegistro =
-  | { ok: true; version: string; esquema: number }
+  | { ok: true; version: string; esquema: number; requiereActualizacion: boolean }
   | { ok: false; motivo: MotivoRechazo; detalle?: string };
 
 export const MENSAJES_REGISTRO: Record<MotivoRechazo, string> = {
@@ -50,6 +82,8 @@ interface Opciones {
    * `null`: nadie todavía (un `?hoja=` abierto antes de entrar).
    */
   sub?: string | null;
+  /** Fase 3 · nombre amigable opcional para distinguir varios expedientes. */
+  aliasFamilia?: string;
 }
 
 /**
@@ -93,11 +127,12 @@ export async function comprobarYRegistrar(
     return { ok: false, motivo: 'NO_ES_PATE' };
   }
 
-  if (version !== VERSION_CONTRATO || esquema < VERSION_ESQUEMA) {
+  const compat = evaluarCompatibilidadDespliegue(version, esquema);
+  if (!compat.compatible) {
     return {
       ok: false,
       motivo: 'DESPLIEGUE_ANTIGUO',
-      detalle: `sirve ${version} con esquema ${esquema}; se esperaba ${VERSION_CONTRATO} con esquema ${VERSION_ESQUEMA}`,
+      detalle: `sirve ${version} con esquema ${esquema}; se esperaba ${VERSION_CONTRATO} (compatibles: ${VERSIONES_CONTRATO_COMPATIBLES.join(', ')}) con esquema ${VERSION_ESQUEMA}`,
     };
   }
 
@@ -106,12 +141,19 @@ export async function comprobarYRegistrar(
   try {
     if (!almacen) throw new Error('sin almacenamiento');
     const sub = opciones.sub === undefined ? subActivo() : opciones.sub;
-    if (!guardarHojaVerificada(almacen, limpia, sub)) throw new Error('no se guardó');
+    if (
+      !guardarHojaVerificada(almacen, limpia, sub, opciones.aliasFamilia, {
+        versionBackend: version,
+        requiereActualizacion: compat.requiereActualizacion,
+      })
+    ) {
+      throw new Error('no se guardó');
+    }
   } catch {
     // Modo privado o cuota llena: la comprobación fue bien, pero no se puede
     // recordar. Se dice como si no respondiera, que es lo que el usuario verá.
     return { ok: false, motivo: 'NO_RESPONDE', detalle: 'no se pudo guardar en este navegador' };
   }
 
-  return { ok: true, version, esquema };
+  return { ok: true, version, esquema, requiereActualizacion: compat.requiereActualizacion };
 }

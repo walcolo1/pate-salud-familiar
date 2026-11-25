@@ -113,13 +113,15 @@ function invitar(datos, acceso) {
   var enlace = enlaceInvitacion(urlPwa, token, urlBackend);
 
   // 3 · La fila, por la puerta de siempre: `mutarAcceso` lleva el cerrojo, la
-  //     validación de quién invita y la subida de versión.
+  //     validación de quién invita, `validarAlcance` sobre `PACIENTES` y la
+  //     subida de versión. Si el alcance es inválido, lanza antes del correo.
   mutarAcceso(
     'INVITAR',
     {
       email: validacion.email,
       rol: validacion.rol,
       pacientes: validacion.pacientes,
+      pacientePropio: (datos || {}).pacientePropio,
       tokenHash: hashToken_(token),
       tokenExpira: caducidadDesde(Date.now()),
       invitadoPor: acceso && acceso.email ? acceso.email : '',
@@ -127,25 +129,32 @@ function invitar(datos, acceso) {
     acceso,
   );
 
-  // 4 · El correo. Aséptico: ni el nombre del titular, ni el de la familia, ni
-  //     nada clínico. Se lee en una pantalla bloqueada y se reenvía por error.
+  // 4 · El correo desde la cuenta real del titular (sin `noReply: true`),
+  //     incluyendo el nombre de la familia (`CONFIG.nombre_familia`) sin ningún
+  //     dato clínico ni información sensible.
+  var nombreFamilia = extraerResumenFamilia(leerPestana_('CONFIG')).nombre;
+  var correoEnviado = true;
   try {
     MailApp.sendEmail({
       to: validacion.email,
       subject: ASUNTO_INVITACION,
       // Texto plano a propósito: no ejecuta nada y no delata si se abrió.
-      body: cuerpoInvitacion(enlace),
-      noReply: true,
+      body: cuerpoInvitacion(enlace, nombreFamilia),
     });
   } catch (err) {
+    correoEnviado = false;
     console.warn('invitacion: la fila se escribió pero el correo no salió');
-    throw new Error('ERROR_DESPACHO');
   }
 
-  // Ni el token ni el enlace vuelven en la respuesta: el enlace viaja por el
-  // correo y por ningún otro sitio. Devolverlo aquí lo dejaría en el registro
-  // de red del navegador del titular.
-  return { invitada: true, expiraEn: DIAS_VIGENCIA_INVITACION };
+  // Fase 4 · Se devuelve el enlace único recién generado únicamente en la
+  // respuesta al `TITULAR` (sin almacenarlo jamás en claro en la hoja) para
+  // poder copiarlo o enviarlo por WhatsApp además del correo automático.
+  return {
+    invitada: true,
+    expiraEn: DIAS_VIGENCIA_INVITACION,
+    enlace: enlace,
+    correoEnviado: correoEnviado,
+  };
 }
 
 /**
@@ -192,7 +201,7 @@ function aceptarInvitacion(payload, _acceso, identidad) {
   if (!esTokenBienFormado(token)) throw new Error('INVITACION_DESCONOCIDA');
   if (!identidad || !identidad.email) throw new Error('TOKEN_INVALIDO');
 
-  return mutarInvitacion_(hashToken_(token), identidad.email);
+  return mutarInvitacion_(hashToken_(token), identidad.email, payload || {});
 }
 
 /**
@@ -203,7 +212,7 @@ function aceptarInvitacion(payload, _acceso, identidad) {
  * aceptando a la vez leerían la misma hoja y una escritura desaparecería— y
  * sube la versión por el mismo motivo.
  */
-function mutarInvitacion_(hashRecibido, emailAceptante) {
+function mutarInvitacion_(hashRecibido, emailAceptante, payload) {
   var cerrojo = LockService.getScriptLock();
   if (!cerrojo.tryLock(ESPERA_INVITACION_MS)) throw new Error('OCUPADO');
 
@@ -240,7 +249,16 @@ function mutarInvitacion_(hashRecibido, emailAceptante) {
       String(siguienteVersion(propiedades.getProperty(CLAVE_VERSION_ACCESO))),
     );
 
-    auditar_('ACCESO_ACEPTAR', 'OK', veredicto.email);
+    auditar_('ACCESO_ACEPTAR', 'OK', veredicto.email, veredicto.email, 'ACCESO', veredicto.email);
+    auditar_(
+      'CONSENTIMIENTO_LEY_1581',
+      'OK',
+      detalleConsentimientoDatos(payload, fila && fila.datos && fila.datos.rol ? String(fila.datos.rol) : 'INVITADO'),
+      veredicto.email,
+      'ACCESO',
+      veredicto.email,
+    );
+    registrarAcceso(veredicto.email);
     return { aceptada: true };
   } finally {
     cerrojo.releaseLock();
@@ -268,6 +286,7 @@ function buscarPorHash_(pestana, encabezados, hashRecibido) {
       numero: j + 2,
       datos: {
         email: filas[j][col.email],
+        rol: filas[j][col.rol],
         estado: filas[j][col.estado],
         token_hash: hash,
         token_expira: filas[j][col.token_expira],

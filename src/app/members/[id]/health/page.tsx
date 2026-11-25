@@ -48,7 +48,7 @@ export default function HealthProfilePage() {
   }
 
   return (
-    <div className="flex flex-col gap-6 select-none pb-12">
+    <div className="flex flex-col gap-6 pb-12">
       
 
       {/* Member summary block */}

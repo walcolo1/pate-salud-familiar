@@ -16,9 +16,9 @@ import {
   CheckCircle,
   XCircle,
   ExternalLink,
-  Loader2
 } from 'lucide-react';
 import { HealthEventStatus } from '@/domain/models';
+import { construirEnlaceGoogleCalendar } from '@/lib/enlaceCalendario';
 
 export default function AppointmentsPage() {
   const router = useRouter();
@@ -33,7 +33,10 @@ export default function AppointmentsPage() {
     isLoading,
     calendarStatus,
     syncAppointmentToCalendar,
+    capacidades,
   } = useApp();
+  const puedeEscribir = capacidades.puedeEscribirClinico;
+  const esTitular = capacidades.puedeAdministrarAccesos;
 
   const [filter, setFilter] = useState<HealthEventStatus | 'ALL'>('ALL');
   const [showAddForm, setShowAddForm] = useState(false);
@@ -123,27 +126,27 @@ export default function AppointmentsPage() {
     switch (status) {
       case 'SYNCED':
         return (
-          <span className="text-[9px] font-extrabold bg-teal-50 text-teal-700 px-2 py-0.5 rounded-full border border-teal-600/10 uppercase">
+          <span className="text-xs font-extrabold bg-teal-50 text-teal-800 px-2 py-0.5 rounded-full border border-teal-600/20 uppercase">
             ✓ Calendar
           </span>
         );
       case 'PENDING_CALENDAR_SYNC':
       case 'PENDING_SYNC':
         return (
-          <span className="text-[9px] font-extrabold bg-amber-50 text-amber-700 px-2 py-0.5 rounded-full border border-amber-600/10 uppercase">
+          <span className="text-xs font-extrabold bg-amber-50 text-amber-800 px-2 py-0.5 rounded-full border border-amber-600/20 uppercase">
             Pendiente Calendar
           </span>
         );
       case 'SYNC_ERROR':
         return (
-          <span className="text-[9px] font-extrabold bg-rose-50 text-rose-700 px-2 py-0.5 rounded-full border border-rose-600/10 uppercase">
+          <span className="text-xs font-extrabold bg-rose-50 text-rose-800 px-2 py-0.5 rounded-full border border-rose-600/20 uppercase">
             Error Calendar
           </span>
         );
       case 'LOCAL_ONLY':
       default:
         return (
-          <span className="text-[9px] font-extrabold bg-slate-50 text-slate-500 px-2 py-0.5 rounded-full border border-slate-200 uppercase">
+          <span className="text-xs font-extrabold bg-slate-50 text-slate-600 px-2 py-0.5 rounded-full border border-slate-200 uppercase">
             Local Only
           </span>
         );
@@ -151,23 +154,25 @@ export default function AppointmentsPage() {
   };
 
   return (
-    <div className="flex flex-col gap-6 select-none pb-12">
+    <div className="flex flex-col gap-6 pb-12">
       
       {/* Navigation Header */}
-      <section className="flex justify-end items-center">
-        <button
-          onClick={() => setShowAddForm(true)}
-          className="flex items-center gap-2 bg-teal-700 hover:bg-teal-800 active:bg-teal-900 text-white font-extrabold text-xs px-4 py-2.5 rounded-xl shadow-md active:translate-y-0.5 transition-all duration-200"
-        >
-          <Plus className="h-4 w-4" />
-          <span>Programar cita</span>
-        </button>
-      </section>
+      {puedeEscribir && (
+        <section className="flex justify-end items-center">
+          <button
+            onClick={() => setShowAddForm(true)}
+            className="flex items-center gap-2 bg-teal-700 hover:bg-teal-800 active:bg-teal-900 text-white font-extrabold text-sm px-4 py-2.5 rounded-xl shadow-md active:translate-y-0.5 transition-all duration-200"
+          >
+            <Plus className="h-4 w-4" />
+            <span>Programar cita</span>
+          </button>
+        </section>
+      )}
 
       {/* Header Info */}
       <section className="bg-white p-5 rounded-3xl border border-slate-100 shadow-sm">
-        <h3 className="font-extrabold text-slate-800 text-base leading-tight mb-1">Citas Médicas de {member.fullName.split(' ')[0]}</h3>
-        <p className="text-xs font-semibold text-slate-500">Historial y agenda de consultas con especialistas.</p>
+        <h3 className="font-extrabold text-slate-900 text-base leading-tight mb-1">Citas Médicas de {member.fullName.split(' ')[0]}</h3>
+        <p className="text-sm font-semibold text-slate-600">Historial y agenda de consultas con especialistas.</p>
       </section>
 
       {/* Filters row */}
@@ -181,10 +186,10 @@ export default function AppointmentsPage() {
           <button
             key={item.value}
             onClick={() => setFilter(item.value as any)}
-            className={`px-4 h-9.5 text-xs font-bold rounded-full transition-all duration-200 shrink-0 ${
+            className={`px-4 h-10 text-xs font-bold rounded-full transition-all duration-200 shrink-0 ${
               filter === item.value 
                 ? 'bg-slate-800 text-white' 
-                : 'bg-white text-slate-500 border border-slate-100 hover:bg-slate-50'
+                : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50'
             }`}
           >
             {item.label}
@@ -199,7 +204,7 @@ export default function AppointmentsPage() {
             icono={Calendar}
             titulo="No hay citas médicas"
             descripcion="No se encontraron citas correspondientes al filtro seleccionado."
-            accion={{ tipo: 'boton', etiqueta: 'Programar cita', onClick: () => setShowAddForm(true) }}
+            accion={puedeEscribir ? { tipo: 'boton', etiqueta: 'Programar cita', onClick: () => setShowAddForm(true) } : undefined}
           />
         ) : (
           filteredAppts.map((appt) => (
@@ -241,94 +246,103 @@ export default function AppointmentsPage() {
                 )}
                 {/* Retention warnings */}
                 {appt.status === 'COMPLETED' && (
-                  <p className="text-[9px] text-slate-500 font-bold px-1 italic">
+                  <p className="text-xs text-slate-600 font-semibold px-1 italic">
                     ℹ Política de retención: Esta cita será depurada el {new Date(new Date(appt.completedAt || appt.scheduledAt).getTime() + 2 * 365 * 24 * 60 * 60 * 1000).toLocaleDateString('es-CO')}.
                   </p>
                 )}
                 {appt.status === 'SCHEDULED' && (
-                  <p className="text-[9px] text-slate-500 font-bold px-1 italic">
+                  <p className="text-xs text-slate-600 font-semibold px-1 italic">
                     ℹ Política de retención: Si no se marca como completada, se depurará el {new Date(new Date(appt.scheduledAt).getTime() + 365 * 24 * 60 * 60 * 1000).toLocaleDateString('es-CO')}.
                   </p>
                 )}
               </div>
 
               {/* Reason */}
-              <div className="p-3 bg-slate-50/50 rounded-xl">
-                <span className="text-[9px] text-slate-500 font-extrabold block leading-none mb-1 uppercase">Motivo de consulta</span>
-                <p className="text-xs text-slate-600 font-semibold">{appt.reason}</p>
+              <div className="p-3 bg-slate-50 rounded-xl">
+                <span className="text-xs text-slate-600 font-extrabold block leading-none mb-1 uppercase">Motivo de consulta</span>
+                <p className="text-sm text-slate-800 font-semibold">{appt.reason}</p>
                 {appt.notes && (
                   <>
-                    <hr className="border-slate-100 my-2" />
-                    <span className="text-[9px] text-slate-500 font-extrabold block leading-none mb-1 uppercase">Indicaciones / Preparación</span>
-                    <p className="text-xs text-slate-500 font-semibold italic">{appt.notes}</p>
+                    <hr className="border-slate-200 my-2" />
+                    <span className="text-xs text-slate-600 font-extrabold block leading-none mb-1 uppercase">Indicaciones / Preparación</span>
+                    <p className="text-sm text-slate-700 font-semibold italic">{appt.notes}</p>
                   </>
                 )}
               </div>
 
               {/* Completing appt shortcut */}
-              {appt.status === 'SCHEDULED' && (
+              {puedeEscribir && appt.status === 'SCHEDULED' && (
                 <div className="flex gap-2 justify-end mt-1">
                   <button 
                     onClick={() => updateAppointmentStatus(appt.id, 'COMPLETED')}
-                    className="flex items-center gap-1.5 px-3 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-[10px] font-extrabold rounded-lg transition-colors"
+                    className="flex items-center gap-1.5 px-3.5 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-extrabold rounded-lg transition-colors"
                   >
-                    <CheckCircle className="h-3.5 w-3.5" />
+                    <CheckCircle className="h-4 w-4" />
                     Marcar Completada
                   </button>
                   <button 
                     onClick={() => updateAppointmentStatus(appt.id, 'CANCELLED')}
-                    className="flex items-center gap-1.5 px-3 py-2 bg-slate-50 hover:bg-slate-100 text-slate-500 text-[10px] font-extrabold rounded-lg transition-colors"
+                    className="flex items-center gap-1.5 px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-extrabold rounded-lg transition-colors"
                   >
-                    <XCircle className="h-3.5 w-3.5" />
+                    <XCircle className="h-4 w-4" />
                     Cancelar
                   </button>
                 </div>
               )}
 
-              {/* Cloud Integration Panel */}
-              <div className="flex flex-col gap-2 mt-1 text-[11px] font-semibold bg-slate-50/50 p-3 rounded-xl border border-slate-100/50">
-                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-                  <div className="flex flex-col gap-1">
-                    {/* Google Sheets Sync Info */}
-                    {/* Google Calendar Sync Info */}
-                    <div className="flex items-center gap-1.5 text-slate-500">
-                      <span className="font-extrabold text-[10px] uppercase text-slate-500">Google Calendar:</span>
-                      {appt.calendarSyncStatus === 'SYNCED' ? (
-                        <span className="text-teal-700">✓ Evento creado</span>
-                      ) : appt.calendarSyncStatus === 'SYNC_ERROR' ? (
-                        <span className="text-rose-700 font-semibold truncate max-w-[200px]" title={appt.calendarError || ''}>
-                          {appt.calendarError || 'Error de sincronización'}
-                        </span>
-                      ) : (
-                        <span className="text-amber-700">Pendiente de crear evento</span>
-                      )}
+              {/* Agenda personal y calendario del titular (sin permisos OAuth en el navegador) */}
+              {(() => {
+                const enlaceMiCalendario = construirEnlaceGoogleCalendar(appt, member.fullName);
+                return (
+                  <div className="flex flex-col gap-2 mt-1 text-xs font-semibold bg-slate-50/70 p-3 rounded-xl border border-slate-200/70">
+                    <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                      <div className="flex items-center gap-1.5 text-slate-700">
+                        <Calendar className="h-4 w-4 text-teal-700 shrink-0" />
+                        {appt.calendarSyncStatus === 'SYNCED' ? (
+                          <span className="text-teal-800 font-bold">Reflejada en el calendario del titular</span>
+                        ) : (
+                          <span>Guarda un recordatorio en tu calendario personal o en el del titular.</span>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap gap-1.5 justify-end">
+                        {enlaceMiCalendario && (
+                          <a
+                            href={enlaceMiCalendario}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-xs font-extrabold text-teal-800 hover:text-teal-900 bg-teal-50 hover:bg-teal-100 px-3 py-1.5 rounded-lg border border-teal-200 flex items-center gap-1 transition-colors"
+                          >
+                            <span>Añadir a mi Google Calendar</span>
+                            <ExternalLink className="h-3.5 w-3.5" />
+                          </a>
+                        )}
+                        {esTitular && appt.calendarSyncStatus !== 'SYNCED' && (
+                          <button
+                            type="button"
+                            disabled={calendarStatus === 'sincronizando'}
+                            onClick={() => void syncAppointmentToCalendar(appt.id, undefined, true)}
+                            className="text-[10px] font-black text-slate-700 hover:text-slate-900 bg-white hover:bg-slate-100 px-2.5 py-1.5 rounded-lg border border-slate-200 transition-colors disabled:opacity-50"
+                          >
+                            {calendarStatus === 'sincronizando' ? 'Sincronizando…' : 'Reflejar en calendario titular'}
+                          </button>
+                        )}
+                        {esTitular && appt.googleCalendarHtmlLink && (
+                          <a
+                            href={appt.googleCalendarHtmlLink}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-[10px] font-black text-slate-600 hover:text-slate-800 bg-white px-2.5 py-1.5 rounded-lg border border-slate-200 flex items-center gap-1 transition-colors"
+                          >
+                            <span>Evento titular</span>
+                            <ExternalLink className="h-3.5 w-3.5" />
+                          </a>
+                        )}
+                      </div>
                     </div>
                   </div>
-
-                  {/* Actions buttons */}
-                  <div className="flex flex-wrap gap-1.5 justify-end">
-                    {appt.calendarSyncStatus !== 'SYNCED' && (
-                      <button
-                        onClick={() => syncAppointmentToCalendar(appt.id, undefined, true)}
-                        className="text-[10px] font-black text-rose-700 hover:text-rose-700 bg-rose-50 px-2.5 py-1.5 rounded-lg border border-rose-100 transition-colors"
-                      >
-                        Reintentar Calendar
-                      </button>
-                    )}
-                    {appt.googleCalendarHtmlLink && (
-                      <a
-                        href={appt.googleCalendarHtmlLink}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="text-[10px] font-black text-teal-700 hover:text-teal-800 bg-teal-50 px-2.5 py-1.5 rounded-lg border border-teal-100 flex items-center gap-1 transition-colors"
-                      >
-                        <span>Abrir en Calendar</span>
-                        <ExternalLink className="h-3.5 w-3.5" />
-                      </a>
-                    )}
-                  </div>
-                </div>
-              </div>
+                );
+              })()}
             </div>
           ))
         )}
@@ -446,27 +460,6 @@ export default function AppointmentsPage() {
           </div>
         </form>
       </Dialog>
-
-      {/* Calendar Sincronización Overlay */}
-      {(calendarStatus === 'connecting' || calendarStatus === 'authorizing' || calendarStatus === 'sincronizando') && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-sm">
-          <div className="bg-white rounded-3xl w-full max-w-sm p-6 shadow-2xl flex flex-col items-center gap-5 text-center">
-            <Loader2 className="h-10 w-10 text-teal-700 animate-spin" />
-            <div>
-              <h4 className="text-sm font-extrabold text-slate-800 mb-1">
-                {calendarStatus === 'connecting' ? 'Conectando con Google Calendar' :
-                 calendarStatus === 'authorizing' ? 'Esperando autorización' :
-                 'Sincronizando cita...'}
-              </h4>
-              <p className="text-xs text-slate-500 px-2 leading-relaxed">
-                {calendarStatus === 'authorizing' 
-                  ? 'Por favor, concede permisos en la ventana de Google...' 
-                  : 'Registrando el evento con alertas automáticas (1 día y 3 horas antes)...'}
-              </p>
-            </div>
-          </div>
-        </div>
-      )}
 
     </div>
   );

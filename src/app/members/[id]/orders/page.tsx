@@ -24,6 +24,7 @@ import {
   ClipboardList
 } from 'lucide-react';
 import { MedicalOrderType, MedicalOrderStatus, MedicalOrder } from '@/domain/models';
+import { documentoTieneContenidoAbrible } from '@/lib/documentosProxy';
 
 const orderTypeMap: Record<MedicalOrderType, string> = {
   SPECIALIST_APPOINTMENT: 'Cita Especialista',
@@ -49,8 +50,11 @@ export default function MedicalOrdersPage() {
     updateMedicalOrder, 
     createAppointmentFromOrder,
     uploadDocument,
+    abrirDocumento,
     isLoading,
+    capacidades,
   } = useApp();
+  const puedeEscribir = capacidades.puedeEscribirClinico;
 
   const [filter, setFilter] = useState<MedicalOrderStatus | 'ALL'>('ALL');
   const [showAddForm, setShowAddForm] = useState(false);
@@ -211,6 +215,7 @@ export default function MedicalOrdersPage() {
         fileType: 'MEDICAL_ORDER',
         description: `Documento adjunto a orden: ${title}`
       }, selectedFile);
+      if (!docId) return;
 
       // Link order to document
       updateMedicalOrder(uploadingForOrderId, {
@@ -257,23 +262,25 @@ export default function MedicalOrdersPage() {
 
 
   return (
-    <div className="flex flex-col gap-6 select-none pb-12">
+    <div className="flex flex-col gap-6 pb-12">
       
       {/* Navigation Header */}
-      <section className="flex justify-end items-center">
-        <button
-          onClick={() => setShowAddForm(true)}
-          className="flex items-center gap-2 bg-teal-700 hover:bg-teal-800 active:bg-teal-900 text-white font-extrabold text-xs px-4 py-2.5 rounded-xl shadow-md active:translate-y-0.5 transition-all duration-200"
-        >
-          <Plus className="h-4 w-4" />
-          <span>Nueva Orden</span>
-        </button>
-      </section>
+      {puedeEscribir && (
+        <section className="flex justify-end items-center">
+          <button
+            onClick={() => setShowAddForm(true)}
+            className="flex items-center gap-2 bg-teal-700 hover:bg-teal-800 active:bg-teal-900 text-white font-extrabold text-sm px-4 py-2.5 rounded-xl shadow-md active:translate-y-0.5 transition-all duration-200"
+          >
+            <Plus className="h-4 w-4" />
+            <span>Nueva Orden</span>
+          </button>
+        </section>
+      )}
 
       {/* Header Info */}
       <section className="bg-white p-5 rounded-3xl border border-slate-100 shadow-sm">
-        <h3 className="font-extrabold text-slate-800 text-base leading-tight mb-1">Órdenes y Autorizaciones de {member.fullName.split(' ')[0]}</h3>
-        <p className="text-xs font-semibold text-slate-500">Administra órdenes médicas, trámites de EPS y agendamiento de citas.</p>
+        <h3 className="font-extrabold text-slate-900 text-base leading-tight mb-1">Órdenes y Autorizaciones de {member.fullName.split(' ')[0]}</h3>
+        <p className="text-sm font-semibold text-slate-600">Administra órdenes médicas, trámites de EPS y agendamiento de citas.</p>
       </section>
 
       {/* Filters row */}
@@ -288,10 +295,10 @@ export default function MedicalOrdersPage() {
           <button
             key={item.value}
             onClick={() => setFilter(item.value as any)}
-            className={`px-4 h-9.5 text-xs font-bold rounded-full transition-all duration-200 shrink-0 ${
+            className={`px-4 h-10 text-xs font-bold rounded-full transition-all duration-200 shrink-0 ${
               filter === item.value 
                 ? 'bg-slate-800 text-white' 
-                : 'bg-white text-slate-500 border border-slate-100 hover:bg-slate-50'
+                : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50'
             }`}
           >
             {item.label}
@@ -306,7 +313,7 @@ export default function MedicalOrdersPage() {
             icono={ClipboardList}
             titulo="No hay órdenes registradas"
             descripcion="Registra tus órdenes de citas con especialistas, laboratorios o terapias y lleva control del estado de tu trámite."
-            accion={{ tipo: 'boton', etiqueta: 'Nueva orden', onClick: () => setShowAddForm(true) }}
+            accion={puedeEscribir ? { tipo: 'boton', etiqueta: 'Nueva orden', onClick: () => setShowAddForm(true) } : undefined}
           />
         ) : (
           filteredOrders.map((order) => {
@@ -331,28 +338,28 @@ export default function MedicalOrdersPage() {
                 <hr className="border-slate-50" />
 
                 {/* Details list */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs text-slate-500 font-semibold">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm text-slate-700 font-semibold">
                   {order.doctorName && (
                     <div>
-                      <span className="text-[9px] font-extrabold text-slate-500 block uppercase leading-none mb-1">Médico Emisor</span>
+                      <span className="text-xs font-extrabold text-slate-600 block uppercase leading-none mb-1">Médico Emisor</span>
                       <span>{order.doctorName} {order.specialty && `(${order.specialty})`}</span>
                     </div>
                   )}
                   {order.epsOrProvider && (
                     <div>
-                      <span className="text-[9px] font-extrabold text-slate-500 block uppercase leading-none mb-1">EPS / Aseguradora</span>
+                      <span className="text-xs font-extrabold text-slate-600 block uppercase leading-none mb-1">EPS / Aseguradora</span>
                       <span>{order.epsOrProvider}</span>
                     </div>
                   )}
                   {order.ipsOrClinic && (
                     <div>
-                      <span className="text-[9px] font-extrabold text-slate-500 block uppercase leading-none mb-1">IPS / Centro Clínico</span>
+                      <span className="text-xs font-extrabold text-slate-600 block uppercase leading-none mb-1">IPS / Centro Clínico</span>
                       <span>{order.ipsOrClinic}</span>
                     </div>
                   )}
                   {order.expiresAt && (
                     <div>
-                      <span className="text-[9px] font-extrabold text-slate-500 block uppercase leading-none mb-1">Fecha Vence</span>
+                      <span className="text-xs font-extrabold text-slate-600 block uppercase leading-none mb-1">Fecha Vence</span>
                       <span className={new Date(order.expiresAt).getTime() < Date.now() ? 'text-rose-700 font-extrabold' : ''}>
                         {new Date(order.expiresAt).toLocaleDateString('es-CO')}
                       </span>
@@ -361,47 +368,47 @@ export default function MedicalOrdersPage() {
                 </div>
 
                 {order.notes && (
-                  <div className="p-3 bg-slate-50/50 rounded-xl">
-                    <span className="text-[9px] text-slate-500 font-extrabold block leading-none mb-1 uppercase">Indicaciones / Observaciones</span>
-                    <p className="text-xs text-slate-500 italic">{order.notes}</p>
+                  <div className="p-3 bg-slate-50 rounded-xl">
+                    <span className="text-xs text-slate-600 font-extrabold block leading-none mb-1 uppercase">Indicaciones / Observaciones</span>
+                    <p className="text-sm text-slate-700 italic">{order.notes}</p>
                   </div>
                 )}
 
                 {/* Authorization Status Panel */}
                 {order.requiresAuthorization && (
-                  <div className="bg-slate-50/50 border border-slate-100/50 p-4.5 rounded-2xl flex flex-col gap-2.5">
+                  <div className="bg-slate-50/70 border border-slate-200/70 p-4.5 rounded-2xl flex flex-col gap-2.5">
                     <div className="flex items-center gap-2">
                       {order.authorizationStatus === 'AUTHORIZED' ? (
                         <ShieldCheck className="h-4.5 w-4.5 text-teal-700 shrink-0" />
                       ) : order.authorizationStatus === 'DENIED' ? (
                         <ShieldAlert className="h-4.5 w-4.5 text-rose-700 shrink-0" />
                       ) : (
-                        <Shield className="h-4.5 w-4.5 text-amber-500 shrink-0" />
+                        <Shield className="h-4.5 w-4.5 text-amber-600 shrink-0" />
                       )}
-                      <h5 className="text-xs font-extrabold text-slate-800">Estado de Trámite de Autorización</h5>
+                      <h5 className="text-sm font-extrabold text-slate-900">Estado de Trámite de Autorización</h5>
                     </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 text-[11px] font-semibold text-slate-500">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 text-xs font-semibold text-slate-700">
                       <div>
-                        <span className="text-[9px] text-slate-500 font-extrabold block uppercase leading-none mb-1">Número de Autorización</span>
+                        <span className="text-xs text-slate-600 font-extrabold block uppercase leading-none mb-1">Número de Autorización</span>
                         <span>{order.authorizationNumber || 'Pendiente de registrar'}</span>
                       </div>
                       {order.authorizationDate && (
                         <div>
-                          <span className="text-[9px] text-slate-500 font-extrabold block uppercase leading-none mb-1">Fecha de Aprobación</span>
+                          <span className="text-xs text-slate-600 font-extrabold block uppercase leading-none mb-1">Fecha de Aprobación</span>
                           <span>{new Date(order.authorizationDate).toLocaleDateString('es-CO')}</span>
                         </div>
                       )}
                     </div>
 
-                    {order.status === 'PENDING_AUTHORIZATION' && (
+                    {puedeEscribir && order.status === 'PENDING_AUTHORIZATION' && (
                       <div className="flex gap-2 justify-end mt-2">
                         <button
                           onClick={() => {
                             setAuthStatus('AUTHORIZED');
                             setShowAuthFormId(order.id);
                           }}
-                          className="px-3.5 h-8.5 text-[10px] font-extrabold text-teal-700 bg-teal-50 border border-teal-600/10 hover:bg-teal-100 rounded-lg transition-colors flex items-center gap-1.5"
+                          className="px-3.5 h-9 text-xs font-extrabold text-teal-800 bg-teal-50 border border-teal-200 hover:bg-teal-100 rounded-lg transition-colors flex items-center gap-1.5"
                         >
                           <CheckCircle className="h-3.5 w-3.5" />
                           Registrar Aprobación
@@ -411,7 +418,7 @@ export default function MedicalOrdersPage() {
                             setAuthStatus('DENIED');
                             setShowAuthFormId(order.id);
                           }}
-                          className="px-3.5 h-8.5 text-[10px] font-extrabold text-rose-700 bg-rose-50 border border-rose-600/10 hover:bg-rose-100 rounded-lg transition-colors flex items-center gap-1.5"
+                          className="px-3.5 h-9 text-xs font-extrabold text-rose-800 bg-rose-50 border border-rose-200 hover:bg-rose-100 rounded-lg transition-colors flex items-center gap-1.5"
                         >
                           <XCircle className="h-3.5 w-3.5" />
                           Negar Trámite
@@ -422,44 +429,43 @@ export default function MedicalOrdersPage() {
                 )}
 
                 {/* Document Attached Panel */}
-                <div className="bg-slate-50/30 p-4.5 rounded-2xl border border-slate-100/50 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                <div className="bg-slate-50/50 p-4.5 rounded-2xl border border-slate-200/70 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
                   <div className="flex items-center gap-3">
                     <div className="p-2.5 bg-teal-50 text-teal-700 rounded-xl">
                       <FileText className="h-4.5 w-4.5" />
                     </div>
                     <div>
-                      <h6 className="text-xs font-extrabold text-slate-800">Documento Adjunto (PDF / Foto)</h6>
-                      <p className="text-[10px] text-slate-500 font-semibold leading-tight mt-0.5">
+                      <h6 className="text-sm font-extrabold text-slate-900">Documento Adjunto (PDF / Foto)</h6>
+                      <p className="text-xs text-slate-600 font-semibold leading-tight mt-0.5">
                         {document ? `${document.fileName}` : 'No hay documento adjuntado a esta orden.'}
                       </p>
                     </div>
                   </div>
 
                   <div className="flex gap-2.5 shrink-0 justify-end">
-                    {document?.driveUrl ? (
-                      <a 
-                        href={document.driveUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="h-9 px-3.5 hover:bg-teal-50 text-slate-500 hover:text-teal-700 border border-slate-200/60 rounded-xl text-xs font-bold transition-all duration-200 flex items-center gap-1"
+                    {document && documentoTieneContenidoAbrible(document) ? (
+                      <button
+                        type="button"
+                        onClick={() => void abrirDocumento(document)}
+                        className="h-10 px-3.5 hover:bg-teal-50 text-slate-700 hover:text-teal-800 border border-slate-200 rounded-xl text-xs font-bold transition-all duration-200 flex items-center gap-1"
                       >
                         <span>Ver Documento</span>
                         <ExternalLink className="h-3.5 w-3.5" />
-                      </a>
-                    ) : (
+                      </button>
+                    ) : puedeEscribir ? (
                       <button
                         onClick={() => setUploadingForOrderId(order.id)}
-                        className="h-9 px-3.5 bg-teal-50 hover:bg-teal-100 text-teal-700 hover:text-teal-800 border border-teal-600/10 rounded-xl text-xs font-extrabold transition-all duration-200 flex items-center gap-1.5"
+                        className="h-10 px-3.5 bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-200 rounded-xl text-xs font-extrabold transition-all duration-200 flex items-center gap-1.5"
                       >
                         <Upload className="h-4 w-4" />
                         <span>Adjuntar Soporte</span>
                       </button>
-                    )}
+                    ) : null}
                   </div>
                 </div>
 
                 {/* Scheduling Actions */}
-                {(order.status === 'AUTHORIZED' || order.status === 'APPOINTMENT_PENDING') && (
+                {puedeEscribir && (order.status === 'AUTHORIZED' || order.status === 'APPOINTMENT_PENDING') && (
                   <div className="flex justify-end gap-2 mt-1">
                     <button
                       onClick={() => {
@@ -468,7 +474,7 @@ export default function MedicalOrdersPage() {
                         setApptReason(`Consulta/Procedimiento de orden: ${order.title}`);
                         setShowScheduleFormId(order.id);
                       }}
-                      className="px-4 h-9.5 bg-teal-700 hover:bg-teal-800 active:bg-teal-900 text-white font-extrabold text-xs rounded-xl flex items-center justify-center gap-1.5 shadow-md shadow-teal-600/10 active:translate-y-0.5 transition-all duration-200"
+                      className="px-4 h-10 bg-teal-700 hover:bg-teal-800 active:bg-teal-900 text-white font-extrabold text-sm rounded-xl flex items-center justify-center gap-1.5 shadow-md shadow-teal-600/10 active:translate-y-0.5 transition-all duration-200"
                     >
                       <Calendar className="h-4 w-4" />
                       <span>Agendar Cita Médica</span>
@@ -477,14 +483,16 @@ export default function MedicalOrdersPage() {
                 )}
 
                 {order.status === 'APPOINTMENT_SCHEDULED' && (
-                  <div className="flex items-center justify-between mt-1 text-[11px] font-semibold bg-purple-50/40 p-3.5 rounded-xl border border-purple-100">
-                    <span className="text-purple-700 font-extrabold">✓ Cita agendada para esta orden</span>
-                    <button
-                      onClick={() => updateMedicalOrder(order.id, { status: 'COMPLETED' })}
-                      className="px-3.5 h-7.5 bg-purple-600 hover:bg-purple-700 active:bg-purple-800 text-white text-[10px] font-extrabold rounded-lg shadow-sm"
-                    >
-                      Cerrar Orden
-                    </button>
+                  <div className="flex items-center justify-between mt-1 text-xs font-semibold bg-purple-50/60 p-3.5 rounded-xl border border-purple-200">
+                    <span className="text-purple-800 font-extrabold">✓ Cita agendada para esta orden</span>
+                    {puedeEscribir && (
+                      <button
+                        onClick={() => updateMedicalOrder(order.id, { status: 'COMPLETED' })}
+                        className="px-3.5 h-9 bg-purple-700 hover:bg-purple-800 text-white text-xs font-extrabold rounded-lg shadow-sm"
+                      >
+                        Cerrar Orden
+                      </button>
+                    )}
                   </div>
                 )}
 

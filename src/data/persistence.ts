@@ -19,12 +19,15 @@ import {
   MedicationDoseReminder
 } from '../domain/models';
 import {
+  CLAVE_ESTADO_DEMO,
   type OrigenDatos,
   origenDe,
   nombreExportacion,
   sobreExportacion,
 } from '../lib/origenDatos';
+import { esUrlBackendValida, urlBackendPorDefecto } from '../lib/invitacionEntrante';
 import { leerExpediente, type ResultadoLectura } from '../lib/lecturaExpediente';
+import { claveParticionSincrona, resolverHoja, salDeGrupos } from '../lib/registroGrupos';
 import type {
   MedicalHistoryEntry,
   Pet,
@@ -36,7 +39,7 @@ export interface SavedAppState {
   schemaVersion: number;
   /**
    * A6-F3 · Origen de los datos. Impide que un respaldo ficticio entre en un
-   * expediente real y al reves. Ante la duda se trata como REAL.
+   * expediente real y al revés. Ante la duda se trata como REAL.
    */
   origen: OrigenDatos;
   user: UserAccount | null;
@@ -65,96 +68,187 @@ export interface SavedAppState {
   lastKnownRevision?: number | null;
   emailSources?: AppointmentEmailSource[];
   appointmentCandidates?: ImportedEmailAppointmentCandidate[];
-  // Gmail auto-scan configuration
   gmailAutoScanEnabled?: boolean;
-  gmailScanTime?: string;           // HH:mm, default '00:00'
-  lastGmailScanAt?: string | null;  // ISO timestamp of last auto-scan
-  nextGmailScanAt?: string | null;  // ISO timestamp of next scheduled scan
-  gmailScanRangeDays?: number;      // how many days back to search
-  gmailOnlyFutureAppointments?: boolean; // filter out past appointments
+  gmailScanTime?: string;
+  lastGmailScanAt?: string | null;
+  nextGmailScanAt?: string | null;
+  gmailScanRangeDays?: number;
+  gmailOnlyFutureAppointments?: boolean;
   medicalOrders?: MedicalOrder[];
   medicationPrescriptions?: MedicationPrescription[];
   medicationDoseReminders?: MedicationDoseReminder[];
-  /**
-   * Bloque D · Mascotas.
-   *
-   * Se guardan como listas planas, igual que el resto del expediente, aunque
-   * en Firestore sean subcolecciones: el mapeo lo hace el Bloque G. Guardarlas
-   * anidadas aquí obligaría a reescribir el autoguardado, que trabaja sobre
-   * listas, a cambio de nada.
-   */
   pets?: Pet[];
   petWeights?: WeightEntry[];
   petVaccines?: VaccineEntry[];
   petHistory?: MedicalHistoryEntry[];
-  /** Bloque O · módulos clínicos de las mascotas. */
   petModules?: ModulosMascota;
 }
 
-const ACTIVE_USER_KEY = 'pate_salud_active_user';
-const DEFAULT_STORAGE_KEY = 'pate_salud_familiar_app_state_demo';
+/**
+ * Fase 3 · Identidad activa exclusivamente en memoria (RAM).
+ *
+ * Se eliminó la escritura de `pate_salud_active_user` en `localStorage` para no
+ * dejar jamás correo, nombre ni `sub` en claro en el almacenamiento del
+ * navegador. Si existe una entrada heredada en el disco (actualización desde
+ * versión previa), se adopta una sola vez a memoria y se borra de inmediato.
+ */
+const CLAVE_USUARIO_ACTIVO_LEGADA = ['pate', 'salud', 'active', 'user'].join('_');
+const CLAVE_MODO_DEMO_SESION = 'pate:modo-demo';
+export const PREFIJO_CACHE_CLINICA = 'pate:cache:v2:';
 const CURRENT_SCHEMA_VERSION = 1;
 
-/**
- * Obtiene el usuario activo actual en la sesión (real o "demo").
- */
-export function getActiveUser(): UserAccount | 'demo' | null {
-  if (typeof window === 'undefined') return null;
-  const val = window.localStorage.getItem(ACTIVE_USER_KEY);
-  if (!val) return null;
-  if (val === 'demo') return 'demo';
+let usuarioActivoEnMemoria: UserAccount | 'demo' | null = null;
+
+function leerBanderaDemo(): boolean {
+  if (typeof window === 'undefined') return false;
   try {
-    return JSON.parse(val) as UserAccount;
-  } catch (_) {
+    return window.sessionStorage?.getItem(CLAVE_MODO_DEMO_SESION) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function escribirBanderaDemo(activo: boolean): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (activo) {
+      window.sessionStorage?.setItem(CLAVE_MODO_DEMO_SESION, '1');
+    } else {
+      window.sessionStorage?.removeItem(CLAVE_MODO_DEMO_SESION);
+    }
+  } catch {
+    /* sessionStorage no disponible */
+  }
+}
+
+function limpiarClavesPiiLegadas(almacen: Storage): void {
+  try {
+    almacen.removeItem(CLAVE_USUARIO_ACTIVO_LEGADA);
+    const porBorrar: string[] = [];
+    for (let i = 0; i < almacen.length; i++) {
+      const k = almacen.key(i);
+      if (!k) continue;
+      if (k.startsWith('pate-salud-state:') && k !== CLAVE_ESTADO_DEMO) {
+        porBorrar.push(k);
+      }
+    }
+    for (const k of porBorrar) {
+      almacen.removeItem(k);
+    }
+  } catch {
+    /* sin efecto */
+  }
+}
+
+export function getActiveUser(): UserAccount | 'demo' | null {
+  if (usuarioActivoEnMemoria !== null) return usuarioActivoEnMemoria;
+  if (typeof window === 'undefined') return null;
+
+  try {
+    const legado = window.localStorage.getItem(CLAVE_USUARIO_ACTIVO_LEGADA);
+    if (legado) {
+      // Se borra de inmediato del disco para que no vuelva a quedar PII en claro
+      window.localStorage.removeItem(CLAVE_USUARIO_ACTIVO_LEGADA);
+      if (legado === 'demo') {
+        usuarioActivoEnMemoria = 'demo';
+        escribirBanderaDemo(true);
+        return 'demo';
+      }
+      const parsed = JSON.parse(legado) as UserAccount | null;
+      if (parsed && typeof parsed === 'object' && typeof parsed.email === 'string') {
+        usuarioActivoEnMemoria = parsed;
+        escribirBanderaDemo(false);
+        return parsed;
+      }
+    }
+  } catch {
+    /* ignorar */
+  }
+  if (leerBanderaDemo()) {
+    usuarioActivoEnMemoria = 'demo';
+    return 'demo';
+  }
+  return null;
+}
+
+export function setActiveUser(user: UserAccount | 'demo' | null): void {
+  usuarioActivoEnMemoria = user;
+  escribirBanderaDemo(user === 'demo');
+  if (typeof window !== 'undefined') {
+    limpiarClavesPiiLegadas(window.localStorage);
+  }
+}
+
+function resolverBackendParaParticion(almacen: Storage, sub: string): string | null {
+  return resolverHoja(almacen, sub, urlBackendPorDefecto()).url;
+}
+
+/**
+ * Calcula la clave particionada `pate:cache:v2:<huellaCuenta>:<huellaBackend>`
+ * para sesiones reales (cero correos/UID en la clave) o `pate-salud-state:demo`
+ * para el modo demostración. Devuelve `null` si falta cuenta o grupo activo.
+ */
+export function getStorageKey(
+  userSubOrDemo?: string | null,
+  urlBackendExplicita?: string | null,
+): string | null {
+  if (userSubOrDemo === 'demo') return CLAVE_ESTADO_DEMO;
+  if (typeof window === 'undefined') return null;
+
+  let almacen: Storage;
+  try {
+    almacen = window.localStorage;
+  } catch {
     return null;
   }
+
+  let sub = userSubOrDemo && userSubOrDemo !== 'demo' ? userSubOrDemo.trim() : '';
+  if (!sub) {
+    const activeUser = getActiveUser();
+    if (!activeUser) return null;
+    if (activeUser === 'demo') return CLAVE_ESTADO_DEMO;
+    sub = (activeUser.googleId || '').trim();
+  }
+  if (!sub) return null;
+
+  const url =
+    urlBackendExplicita && esUrlBackendValida(urlBackendExplicita)
+      ? urlBackendExplicita.trim()
+      : resolverBackendParaParticion(almacen, sub);
+  if (!url) return null;
+
+  const sal = salDeGrupos(almacen);
+  const particion = claveParticionSincrona(sal, sub, url);
+  return particion ? `${PREFIJO_CACHE_CLINICA}${particion}` : null;
 }
 
-/**
- * Establece el usuario activo actual en la sesión (real o "demo").
- */
-export function setActiveUser(user: UserAccount | 'demo' | null): void {
-  if (typeof window === 'undefined') return;
-  if (!user) {
-    window.localStorage.removeItem(ACTIVE_USER_KEY);
-  } else if (user === 'demo') {
-    window.localStorage.setItem(ACTIVE_USER_KEY, 'demo');
-  } else {
-    window.localStorage.setItem(ACTIVE_USER_KEY, JSON.stringify(user));
-  }
-}
-
-/**
- * Resuelve la clave de almacenamiento adecuada para el LocalStorage basándose en el usuario activo.
- */
-export function getStorageKey(userEmailOrId?: string | null): string {
-  if (userEmailOrId) {
-    return `pate-salud-state:${userEmailOrId}`;
-  }
-  const activeUser = getActiveUser();
-  if (!activeUser || activeUser === 'demo') {
-    return DEFAULT_STORAGE_KEY;
-  }
-  return `pate-salud-state:${activeUser.googleId || activeUser.email}`;
-}
-
-/**
- * Guarda de forma segura el estado de la aplicación en el LocalStorage.
- * Maneja fallos si el almacenamiento está lleno o bloqueado.
- */
-export function saveAppState(state: Omit<SavedAppState, 'schemaVersion' | 'origen'>, userEmailOrId?: string | null): boolean {
+export function saveAppState(
+  state: Omit<SavedAppState, 'schemaVersion' | 'origen'>,
+  userSubOrDemo?: string | null,
+  urlBackendExplicita?: string | null,
+): boolean {
   if (typeof window === 'undefined') return false;
-  
+
   try {
+    const origen = origenDe(state.user);
+    const subEfectivo =
+      origen === 'DEMO' || userSubOrDemo === 'demo'
+        ? 'demo'
+        : state.user?.googleId || userSubOrDemo || null;
+    const key = getStorageKey(subEfectivo, urlBackendExplicita);
+    if (!key) return false;
+
     const fullState: SavedAppState = {
       ...state,
-      origen: origenDe(state.user),
-      schemaVersion: CURRENT_SCHEMA_VERSION
+      // En sesiones reales jamás se escribe el objeto `user` (correo/nombre/sub) en localStorage
+      user: origen === 'DEMO' ? state.user : null,
+      simulatedEmail: origen === 'DEMO' ? state.simulatedEmail : null,
+      origen,
+      schemaVersion: CURRENT_SCHEMA_VERSION,
     };
 
-    const key = getStorageKey(userEmailOrId);
-    const serialized = JSON.stringify(fullState);
-    window.localStorage.setItem(key, serialized);
+    limpiarClavesPiiLegadas(window.localStorage);
+    window.localStorage.setItem(key, JSON.stringify(fullState));
     return true;
   } catch (error) {
     console.error('Error al escribir en LocalStorage:', error);
@@ -162,14 +256,14 @@ export function saveAppState(state: Omit<SavedAppState, 'schemaVersion' | 'orige
   }
 }
 
-/**
- * Carga el estado de la aplicación desde el LocalStorage.
- * Valida la existencia, el versionamiento y maneja la corrupción de datos.
- */
-export function loadAppStateDetallado(userEmailOrId?: string | null): ResultadoLectura {
-  const key = getStorageKey(userEmailOrId);
-  const resultado = leerExpediente(key);
+export function loadAppStateDetallado(
+  userSubOrDemo?: string | null,
+  urlBackendExplicita?: string | null,
+): ResultadoLectura {
+  const key = getStorageKey(userSubOrDemo, urlBackendExplicita);
+  if (!key) return { estado: 'VACIO' };
 
+  const resultado = leerExpediente(key);
   if (resultado.estado === 'OK') {
     const datos = resultado.datos as unknown as SavedAppState;
     if (datos.schemaVersion !== CURRENT_SCHEMA_VERSION) {
@@ -178,31 +272,27 @@ export function loadAppStateDetallado(userEmailOrId?: string | null): ResultadoL
       );
     }
   }
-
   return resultado;
 }
 
-/**
- * Carga el estado, o `null` si no hay nada guardado o no se pudo leer.
- *
- * C2 · Se conserva para las llamadas que solo quieren los datos. Quien
- * necesite distinguir «no hay expediente» de «no se pudo abrir» —y la interfaz
- * lo necesita— debe usar `loadAppStateDetallado`.
- */
-export function loadAppState(userEmailOrId?: string | null): SavedAppState | null {
-  const resultado = loadAppStateDetallado(userEmailOrId);
+export function loadAppState(
+  userSubOrDemo?: string | null,
+  urlBackendExplicita?: string | null,
+): SavedAppState | null {
+  const resultado = loadAppStateDetallado(userSubOrDemo, urlBackendExplicita);
   return resultado.estado === 'OK' ? (resultado.datos as unknown as SavedAppState) : null;
 }
 
-/**
- * Remueve el estado de la aplicación del LocalStorage (Limpiar datos).
- */
-export function clearAppState(userEmailOrId?: string | null): boolean {
+export function clearAppState(
+  userSubOrDemo?: string | null,
+  urlBackendExplicita?: string | null,
+): boolean {
   if (typeof window === 'undefined') return false;
-  
-  const key = getStorageKey(userEmailOrId);
+
+  const key = getStorageKey(userSubOrDemo, urlBackendExplicita);
   try {
-    window.localStorage.removeItem(key);
+    limpiarClavesPiiLegadas(window.localStorage);
+    if (key) window.localStorage.removeItem(key);
     return true;
   } catch (error) {
     console.error('Error al limpiar LocalStorage:', error);
@@ -210,9 +300,6 @@ export function clearAppState(userEmailOrId?: string | null): boolean {
   }
 }
 
-/**
- * Exporta el estado clínico completo como un archivo JSON de respaldo.
- */
 export function exportDataAsJSON(state: Omit<SavedAppState, 'schemaVersion' | 'origen'>): void {
   if (typeof window === 'undefined') return;
 
@@ -221,24 +308,20 @@ export function exportDataAsJSON(state: Omit<SavedAppState, 'schemaVersion' | 'o
     const fullState: SavedAppState = {
       ...state,
       origen,
-      schemaVersion: CURRENT_SCHEMA_VERSION
+      schemaVersion: CURRENT_SCHEMA_VERSION,
     };
 
-    // A6-F3 · Un respaldo de demostracion debe ser inconfundible: prefijo en el
-    // nombre y aviso como primera clave del JSON.
     const jsonString = JSON.stringify(sobreExportacion(origen, fullState), null, 2);
     const blob = new Blob([jsonString], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
-    
+
     const link = document.createElement('a');
     link.href = url;
-    
     link.download = nombreExportacion(origen, new Date());
-    
+
     document.body.appendChild(link);
     link.click();
-    
-    // Limpieza
+
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
   } catch (error) {

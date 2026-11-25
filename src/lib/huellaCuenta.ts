@@ -40,3 +40,11 @@ export async function huellaCuenta(sal: string, sub: string): Promise<string> {
   const resumen = await cripto().subtle.digest('SHA-256', datos);
   return hex(new Uint8Array(resumen));
 }
+
+export async function huellaBackend(sal: string, urlBackend: string): Promise<string> {
+  const limpia = (urlBackend ?? '').trim();
+  if (!limpia) throw new Error('sin direccion de backend no hay huella');
+  const datos = new TextEncoder().encode(`${sal}:backend:${limpia}`);
+  const resumen = await cripto().subtle.digest('SHA-256', datos);
+  return hex(new Uint8Array(resumen));
+}

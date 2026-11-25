@@ -213,6 +213,12 @@ export const MENSAJES: Record<string, Mensaje> = {
     reintentable: true,
   },
 
+  ACCESO_DENEGADO: {
+    titulo: 'Esta cuenta no tiene acceso activo a este expediente',
+    cuerpo:
+      'La cuenta de Google elegida no figura como activa en esta familia. Cambia a tu cuenta invitada o pide al titular que revise tu acceso.',
+    reintentable: true,
+  },
   TOKEN_INVALIDO: {
     titulo: 'No se pudo comprobar tu sesión',
     cuerpo: 'Vuelve a identificarte con Google. Si sigue fallando, cierra la pestaña y abre el enlace otra vez.',
@@ -254,11 +260,15 @@ export function mensajeDe(codigo: unknown): Mensaje {
  * `text/plain` por costumbre prudente: E0-bis midió que `application/json`
  * también cruza, pero lo que funciona con seguridad no cuesta nada.
  */
-export function cuerpoAceptacion(idToken: string, token: string): string {
+export function cuerpoAceptacion(
+  idToken: string,
+  token: string,
+  versionAviso?: string,
+): string {
   return JSON.stringify({
     idToken,
     accion: 'aceptarInvitacion',
-    payload: { t: token },
+    payload: versionAviso ? { t: token, versionAviso } : { t: token },
   });
 }
 
@@ -340,35 +350,25 @@ export function leerBackend(almacen: AlmacenSimple | null | undefined): string |
 }
 
 /**
- * El despliegue oficial de la familia, para cuando el navegador no tiene uno.
+ * Fase 3 · Sin backend personal incrustado como destino silencioso.
  *
- * CERO CONFIGURACIÓN EN UN DISPOSITIVO NUEVO
- * ──────────────────────────────────────────
- * La dirección vivía solo en `localStorage`, así que en el celular —o en otro
- * navegador— la aplicación decía «Sesión activa» y a la vez «no sé dónde está
- * la hoja», y pedía pegar la `/exec` a mano. Con esto, entrar con Google basta.
- *
- * No es una credencial: el endpoint es público —por eso `ping` es anónimo— y
- * sin una cuenta que figure en `ACCESO` no devuelve nada del expediente.
- *
- * `NEXT_PUBLIC_WEBAPP_URL` lo cambia por despliegue (otra familia, otra hoja);
- * con `off`, no hay dirección por defecto (lo usan las pruebas E2E).
+ * Únicamente existe dirección predefinida cuando el despliegue declara de forma
+ * explícita `NEXT_PUBLIC_WEBAPP_URL` con una URL `/exec` válida (distinta de
+ * vacío u `'off'`). En despliegues multi-familia cada cuenta usa los grupos
+ * registrados en `pate:grupos:v2` o ve la pantalla de bienvenida para conectar
+ * una invitación / crear su propio expediente.
  */
-export const URL_BACKEND_OFICIAL =
-  'https://script.google.com/macros/s/AKfycbweZPnhBRbY5bc3o4bm6D6VwzD2dbD_DsL_eaz4QrL0p_npwX7pRnCLxNOMR0K-ukZ3uw/exec';
-
 export function urlBackendPorDefecto(
   configurada: string | undefined = process.env.NEXT_PUBLIC_WEBAPP_URL,
 ): string | null {
   const valor = String(configurada ?? '').trim();
-  if (valor.toLowerCase() === 'off') return null;
-  if (valor.length > 0) return esUrlBackendValida(valor) ? valor : null;
-  return URL_BACKEND_OFICIAL;
+  if (valor.length === 0 || valor.toLowerCase() === 'off') return null;
+  return esUrlBackendValida(valor) ? valor : null;
 }
 
 /**
- * La dirección con la que habla este navegador: la que se registró aquí, y si
- * no hay ninguna, la del despliegue por defecto.
+ * La dirección con la que habla este navegador cuando no hay cuenta activa: la
+ * registrada localmente, o la configurada por entorno si existe.
  */
 export function resolverBackend(almacen: AlmacenSimple | null | undefined): string | null {
   return leerBackend(almacen) ?? urlBackendPorDefecto();
@@ -377,8 +377,9 @@ export function resolverBackend(almacen: AlmacenSimple | null | undefined): stri
 /**
  * Enlace directo a una hoja: `https://…/?hoja=<url /exec>`.
  *
- * Para otra familia con su propia hoja, o para un navegador que deba hablar
- * con un despliegue distinto del de por defecto. Solo se acepta una /exec.
+ * Sirve como enlace permanente de reconexión («Conectar otro de mis
+ * dispositivos») para personas que ya figuran como `ACTIVO` en `ACCESO`, sin
+ * generar ni consumir un token de invitación.
  */
 export function hojaDelEnlace(busqueda: string | null | undefined): string | null {
   try {
@@ -390,7 +391,15 @@ export function hojaDelEnlace(busqueda: string | null | undefined): string | nul
 }
 
 export function enlaceDeHoja(origen: string, urlBackend: string): string {
-  return `${origen.replace(/\/+$/, '')}/?hoja=${encodeURIComponent(urlBackend)}`;
+  return `${origen.replace(/\/+$/, '')}/?hoja=${encodeURIComponent(urlBackend.trim())}`;
+}
+
+/** Construye el enlace permanente de reconexión solo si la URL `/exec` es válida. */
+export function enlaceReconexionDispositivo(origen: string, urlBackend: unknown): string | null {
+  if (!esUrlBackendValida(urlBackend) || typeof origen !== 'string' || origen.trim().length === 0) {
+    return null;
+  }
+  return enlaceDeHoja(origen.trim(), String(urlBackend).trim());
 }
 
 export function olvidarBackend(almacen: AlmacenSimple | null | undefined): void {

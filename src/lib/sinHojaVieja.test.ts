@@ -137,3 +137,47 @@ describe('la web no pide `drive.appdata` (G5)', () => {
     expect(donde).toEqual([]);
   });
 });
+
+describe('Fase 2 · cero OAuth de datos ni llamadas directas a Drive/Calendar en web/src', () => {
+  it('se eliminaron los tres módulos cliente de OAuth y APIs de Google', () => {
+    expect(existsSync(join(RAIZ, 'lib', 'googleDrive.ts'))).toBe(false);
+    expect(existsSync(join(RAIZ, 'lib', 'googleCalendar.ts'))).toBe(false);
+    expect(existsSync(join(RAIZ, 'lib', 'googleTokenManager.ts'))).toBe(false);
+  });
+
+  const PROHIBIDOS_FASE_2 = [
+    'initTokenClient',
+    'accounts.oauth2',
+    'googleapis.com/drive',
+    'googleapis.com/upload/drive',
+    'googleapis.com/calendar',
+    'https://www.googleapis.com/auth/drive.file',
+    'https://www.googleapis.com/auth/calendar.events',
+  ] as const;
+
+  for (const patron of PROHIBIDOS_FASE_2) {
+    it(`no reaparece «${patron}» en ningún módulo de producción`, () => {
+      const donde = fuentes
+        .filter((f) => codigo(f.texto).includes(patron))
+        .map((f) => f.ruta);
+      expect(donde, `${patron} reapareció en: ${donde.join(', ')}`).toEqual([]);
+    });
+  }
+});
+
+describe('Fase 3 · retiro de URL_BACKEND_OFICIAL y cero escritura de identidad en claro', () => {
+  const PROHIBIDOS_FASE_3 = [
+    'URL_BACKEND_OFICIAL',
+    'AKfycbweZPnhBRbY5bc3o4bm6D6VwzD2dbD_DsL_eaz4QrL0p_npwX7pRnCLxNOMR0K-ukZ3uw',
+    'pate_salud_active_user',
+  ] as const;
+
+  for (const patron of PROHIBIDOS_FASE_3) {
+    it(`no aparece «${patron}» en ningún módulo de producción de web/src`, () => {
+      const donde = fuentes
+        .filter((f) => codigo(f.texto).includes(patron))
+        .map((f) => f.ruta);
+      expect(donde, `${patron} reapareció en: ${donde.join(', ')}`).toEqual([]);
+    });
+  }
+});

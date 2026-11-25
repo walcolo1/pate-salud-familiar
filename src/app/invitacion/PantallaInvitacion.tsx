@@ -1,45 +1,46 @@
 'use client';
 
 /**
- * La pantalla que ve un familiar invitado (Bloque E, E9).
+ * `/invitacion` — entrada en un solo clic y recuperación multidispositivo (Fase 4)
+ * ════════════════════════════════════════════════════════════════════════════
  *
- * Es la **única ruta pública que recibe una URL de un desconocido y luego le
- * habla**. Todo lo demás en esta aplicación se conecta a sitios que decidimos
- * nosotros; aquí el destino viene en la barra de direcciones.
- *
- * Por eso la primera cosa que pasa —antes de pintar nada, antes de cargar
- * Google— es validar los dos parámetros. Las decisiones viven en
- * `src/lib/invitacionEntrante.ts`, con sus pruebas; aquí solo está el estado de
- * la pantalla y la llamada.
- *
- * LO QUE NO SE GUARDA
- * ───────────────────
- * Ni el `id_token`, ni el correo, ni el token de la invitación. Lo único que
- * sobrevive a esta pantalla es la dirección del backend de esa familia, sin la
- * cual la aplicación no sabría a qué hoja hablar la próxima vez.
+ * Cubre en una sola pantalla y sin doble login:
+ *   · Aceptación de invitación nueva (`?t=…&backend=…`), mostrando antes el
+ *     aviso de confidencialidad y finalidad clínica (Ley 1581 de 2012).
+ *   · Reconexión multidispositivo con enlace ya usado (`INVITACION_YA_USADA` /
+ *     `INVITACION_DESCONOCIDA`) o con enlace permanente (`?hoja=…`), entrando
+ *     directo al expediente si la cuenta ya figura `ACTIVO` en `ACCESO`.
+ *   · Cuenta Google equivocada (`INVITACION_DESTINATARIO_INVALIDO` o
+ *     `ACCESO_DENEGADO`): muestra con qué cuenta intentó entrar y ofrece el
+ *     botón «Cambiar de cuenta de Google» forzando el selector de GIS.
+ *   · Registro automático en `pate:grupos:v2`, persistencia limpia del ticket
+ *     de 30 días en `pate:sesion:v2` sin envenenar `canjeDescartadoPara`,
+ *     hidratación directa en `AppContext` (`signIn`) y redirección a `/dashboard`.
  */
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { Activity, CheckCircle2, AlertTriangle, Loader2 } from 'lucide-react';
-import { arrancarIdentidad } from '@/lib/identidadGis';
 import {
-  cuerpoAceptacion,
-  guardarBackend,
-  interpretarRespuesta,
-  leerParametros,
-  mensajeDe,
-  type Mensaje,
-} from '@/lib/invitacionEntrante';
+  Activity,
+  AlertTriangle,
+  CheckCircle2,
+  Loader2,
+  RefreshCw,
+  ShieldCheck,
+} from 'lucide-react';
+import { useApp } from '@/context/AppContext';
+import { decodeGoogleToken } from '@/lib/googleAuth';
+import { arrancarIdentidad, type Identidad } from '@/lib/identidadGis';
+import { sesionDeLaAplicacion } from '@/lib/identidad';
+import { mensajeDe, type Mensaje } from '@/lib/invitacionEntrante';
+import {
+  ejecutarEntradaInvitacion,
+  leerEntradaInvitacion,
+} from '@/lib/flujoInvitacion';
 import { clientIdConfigurado, MENSAJE_SIN_CLIENT_ID } from '@/lib/importacionManual';
 
 type Fase = 'IDENTIFICANDO' | 'ENVIANDO' | 'ACEPTADA' | 'RECHAZADA';
 
-/**
- * El Client ID se incrusta en el paquete durante la compilación, así que es el
- * mismo literal en el servidor y en el navegador. Leerlo en un efecto —como
- * hace `/login`— no aporta nada y obliga a un render de más.
- */
 const CLIENT_ID = clientIdConfigurado(process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID)
   ? String(process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID).trim()
   : null;
@@ -47,89 +48,124 @@ const CLIENT_ID = clientIdConfigurado(process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID)
 export default function PantallaInvitacion() {
   const router = useRouter();
   const parametros = useSearchParams();
+  const { signIn } = useApp();
+  const idCheckboxLey = useId();
 
-  // Se desmenuza en cadenas estables: `leerParametros` devuelve un objeto
-  // nuevo en cada render, y usarlo como dependencia reiniciaría el sondeo del
-  // botón de Google una y otra vez.
-  const lectura = leerParametros(parametros);
-  const token = lectura.ok ? lectura.token : '';
+  const lectura = leerEntradaInvitacion(parametros);
+  const modo = lectura.ok ? lectura.modo : null;
+  const token = lectura.ok && lectura.modo === 'INVITACION' ? lectura.token : '';
   const backend = lectura.ok ? lectura.backend : '';
   const motivoParametro = lectura.ok ? null : lectura.motivo;
 
-  /*
-   * Los parámetros se leen ANTES del primer pintado, no en un efecto.
-   *
-   * Si el enlace no sirve, la pantalla nace ya rechazada: no se carga Google,
-   * no se toca la red y no hay un parpadeo de «identifícate» que desaparece.
-   * Un efecto que llama a `setState` nada más montar es un render de más y un
-   * fotograma equivocado.
-   */
   const [fase, setFase] = useState<Fase>(motivoParametro ? 'RECHAZADA' : 'IDENTIFICANDO');
   const [mensaje, setMensaje] = useState<Mensaje | null>(
     motivoParametro ? mensajeDe(motivoParametro) : null,
   );
+  const [emailIntentado, setEmailIntentado] = useState<string | null>(null);
+  const [requiereCambiarCuenta, setRequiereCambiarCuenta] = useState(false);
+  const [recuperado, setRecuperado] = useState(false);
+  // En modo RECONEXION (`?hoja=…`) la persona ya aceptó antes; en INVITACION exige confirmar Ley 1581.
+  const [aceptoAvisoDatos, setAceptoAvisoDatos] = useState(modo === 'RECONEXION');
   const [intento, setIntento] = useState(0);
+
+  const identidadRef = useRef<Identidad | null>(null);
+  const signInRef = useRef(signIn);
+  useEffect(() => {
+    signInRef.current = signIn;
+  }, [signIn]);
+
   const clientId = CLIENT_ID;
 
-  const rechazar = useCallback((codigo: string) => {
+  const rechazar = (codigo: string) => {
     setMensaje(mensajeDe(codigo));
     setFase('RECHAZADA');
-    // Los setters de `useState` son estables: listarlos no cambia nada en
-    // ejecución, y es lo que el analizador del compilador de React espera ver.
-  }, [setMensaje, setFase]);
+  };
 
-  // 2 · Canjear la invitación con el token que acaba de emitir Google.
-  const aceptar = useCallback(
-    async (idToken: string) => {
-      if (!token || !backend) return;
-      setFase('ENVIANDO');
+  const procesarCredencial = async (idToken: string) => {
+    if (!modo || !backend) return;
+    const perfil = decodeGoogleToken(idToken);
+    if (!perfil || !perfil.sub || !perfil.email) {
+      rechazar('TOKEN_INVALIDO');
+      return;
+    }
 
-      try {
-        const respuesta = await fetch(backend, {
-          method: 'POST',
-          // `text/plain` por costumbre prudente: E0-bis midió que
-          // `application/json` también cruza.
-          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-          body: cuerpoAceptacion(idToken, token),
-        });
+    setFase('ENVIANDO');
+    setEmailIntentado(perfil.email);
 
-        const desenlace = interpretarRespuesta(await respuesta.json().catch(() => null));
+    const entrada =
+      modo === 'INVITACION'
+        ? ({ ok: true, modo: 'INVITACION', token, backend } as const)
+        : ({ ok: true, modo: 'RECONEXION', backend } as const);
 
-        if (desenlace.estado === 'RECHAZADA') {
-          setMensaje(desenlace.mensaje);
-          setFase('RECHAZADA');
-          return;
-        }
+    const resultado = await ejecutarEntradaInvitacion(
+      entrada,
+      idToken,
+      {
+        sub: perfil.sub,
+        email: perfil.email,
+        name: perfil.name,
+        picture: perfil.picture || null,
+      },
+      {
+        almacen: typeof window === 'undefined' ? null : window.localStorage,
+        onTicketPersistido: (ticket) => {
+          if (ticket) {
+            // `ejecutarEntradaInvitacion` ya guardó el ticket en la partición
+            // explícita `(perfil.sub, backend)`; no sobreescribir la partición
+            // de la cuenta previa antes de completar `signIn`.
+            sesionDeLaAplicacion.fijarTicketExterno(ticket, { persistir: false });
+          } else {
+            sesionDeLaAplicacion.sincronizarContexto();
+          }
+        },
+      },
+    );
 
-        // Solo la dirección del backend. Si el navegador no deja guardar
-        // —modo privado, cuota— el alta sigue siendo válida: lo que se pierde
-        // es tener que volver a abrir el enlace la próxima vez.
-        guardarBackend(backend, typeof window === 'undefined' ? null : window.localStorage);
-        setFase('ACEPTADA');
-      } catch {
-        // Un `fetch` que lanza es red o CSP, nunca una respuesta del backend.
-        setMensaje(mensajeDe('SIN_RED'));
-        setFase('RECHAZADA');
-      }
-    },
-    [token, backend, setMensaje, setFase],
-  );
+    if (resultado.estado === 'RECHAZADA') {
+      setMensaje(resultado.mensaje);
+      setEmailIntentado(resultado.emailIntentado);
+      setRequiereCambiarCuenta(resultado.requiereCambiarCuenta);
+      setFase('RECHAZADA');
+      return;
+    }
 
-  // 3 · El botón de Google, pedido al propietario único de GIS (G3b).
-  //
-  //     `autoSeleccionar: false` no es un detalle: la invitación es para una
-  //     cuenta concreta, y entrar con la que hubiera abierta es el error más
-  //     probable de todo el flujo. Está comprobado en vivo, y por eso el
-  //     propietario único admite los dos modos en vez de imponer el suyo.
+    setRecuperado(resultado.recuperado);
+    setFase('ACEPTADA');
+
+    // Hidratación directa de AppContext y paso al expediente en un solo clic (sin segundo login)
+    await signInRef.current(
+      {
+        googleId: perfil.sub,
+        displayName: perfil.name,
+        email: perfil.email,
+        photoUrl: perfil.picture || null,
+      },
+      idToken,
+    );
+    router.replace('/dashboard');
+  };
+
+  const procesarCredencialRef = useRef(procesarCredencial);
+  const rechazarRef = useRef(rechazar);
+  useEffect(() => {
+    procesarCredencialRef.current = procesarCredencial;
+    rechazarRef.current = rechazar;
+  });
+
+  // Botón GIS con `autoSeleccionar: false` y `aplazarCanjeTicket: true` para no
+  // envenenar `canjeDescartadoPara` antes de completar `aceptarInvitacion`.
   useEffect(() => {
     if (fase !== 'IDENTIFICANDO' || !clientId) return;
+    if (modo === 'INVITACION' && !aceptoAvisoDatos) return;
 
     const identidad = arrancarIdentidad({
       clientId,
       autoSeleccionar: false,
-      alRecibirCredencial: (credencial) => void aceptar(credencial),
-      alFaltarGis: () => rechazar('SIN_RED'),
+      aplazarCanjeTicket: true,
+      alRecibirCredencial: (credencial) => void procesarCredencialRef.current(credencial),
+      alFaltarGis: () => rechazarRef.current('SIN_RED'),
     });
+    identidadRef.current = identidad;
 
     identidad.renderizarBoton(document.getElementById('boton-google-invitacion'), {
       theme: 'filled_blue',
@@ -139,10 +175,20 @@ export default function PantallaInvitacion() {
       text: 'signin_with',
     });
 
-    return () => identidad.soltar();
-  }, [fase, clientId, aceptar, rechazar, intento]);
+    return () => {
+      if (identidadRef.current === identidad) identidadRef.current = null;
+      identidad.soltar();
+    };
+  }, [fase, clientId, modo, aceptoAvisoDatos, intento]);
 
-  // ───────────────────────────────────────────────────────────────────────────
+  const cambiarCuentaGoogle = () => {
+    identidadRef.current?.olvidarAutoSeleccion();
+    sesionDeLaAplicacion.olvidar();
+    setMensaje(null);
+    setRequiereCambiarCuenta(false);
+    setIntento((n) => n + 1);
+    setFase('IDENTIFICANDO');
+  };
 
   return (
     <main className="min-h-screen flex items-center justify-center bg-gradient-to-tr from-teal-800 via-teal-700 to-slate-900 p-6 text-white">
@@ -154,44 +200,101 @@ export default function PantallaInvitacion() {
           <p className="text-sm font-medium tracking-wide text-teal-100">Paté · Salud Familiar</p>
         </div>
 
-        {/*
-          Un solo `aria-live` para toda la pantalla. El estado cambia solo —de
-          identificando a enviando a aceptada— y sin esto un lector de pantalla
-          se quedaría anunciando la primera pantalla mientras la persona ya
-          está dentro.
-        */}
         <div aria-live="polite" aria-atomic="true">
           {fase === 'IDENTIFICANDO' && (
             <>
-              <h1 className="text-2xl font-semibold">Te han dado acceso</h1>
-              <p className="mt-3 text-teal-50/90">
-                Identifícate con Google para entrar. Usa <strong>la cuenta en la que recibiste
-                el correo</strong>: la invitación solo funciona desde esa.
+              <h1 className="text-2xl font-semibold">
+                {modo === 'RECONEXION'
+                  ? 'Conectar este dispositivo'
+                  : 'Te han dado acceso al expediente'}
+              </h1>
+              <p className="mt-3 text-sm text-teal-50/90 leading-relaxed">
+                {modo === 'RECONEXION' ? (
+                  <>
+                    Inicia sesión con tu cuenta de Google ya autorizada para abrir el expediente
+                    familiar en este dispositivo.
+                  </>
+                ) : (
+                  <>
+                    Identifícate con Google para entrar en un solo paso. Usa{' '}
+                    <strong>la misma cuenta Gmail</strong> a la que fue enviada esta invitación.
+                  </>
+                )}
               </p>
 
+              {/* Aviso de confidencialidad y finalidad clínica (Ley 1581 de 2012) */}
+              {modo === 'INVITACION' && (
+                <div className="mt-5 rounded-2xl border border-white/20 bg-slate-950/30 p-4 text-xs leading-relaxed text-teal-50">
+                  <div className="flex items-center gap-2 font-bold text-teal-100">
+                    <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-300" aria-hidden="true" />
+                    <span>Aviso de privacidad y confidencialidad (Ley 1581 de 2012)</span>
+                  </div>
+                  <p className="mt-2 text-teal-50/90">
+                    Este expediente contiene datos sensibles de salud guardados exclusivamente en el
+                    Google Drive privado del titular familiar, con finalidad estrictamente clínica y
+                    de cuidado familiar. Tu acceso es personal, confidencial y revocable en cualquier
+                    momento por el titular.
+                  </p>
+                  <label
+                    htmlFor={idCheckboxLey}
+                    className="mt-3 flex cursor-pointer items-start gap-2.5 font-semibold text-white"
+                  >
+                    <input
+                      id={idCheckboxLey}
+                      type="checkbox"
+                      checked={aceptoAvisoDatos}
+                      onChange={(e) => setAceptoAvisoDatos(e.target.checked)}
+                      className="mt-0.5 h-4 w-4 rounded border-white/40 accent-emerald-400"
+                    />
+                    <span>
+                      Entiendo y acepto el tratamiento confidencial de estos datos clínicos conforme a
+                      la Ley 1581 de 2012.
+                    </span>
+                  </label>
+                </div>
+              )}
+
               {clientId ? (
-                <div className="mt-8 flex justify-center" id="boton-google-invitacion" />
+                modo === 'INVITACION' && !aceptoAvisoDatos ? (
+                  <p className="mt-6 rounded-xl border border-white/15 bg-white/5 p-3.5 text-center text-xs font-semibold text-teal-100">
+                    Marca la casilla del aviso de confidencialidad para habilitar el botón de Google.
+                  </p>
+                ) : (
+                  <div className="mt-7 flex justify-center" id="boton-google-invitacion" />
+                )
               ) : (
-                <p className="mt-8 rounded-xl bg-amber-500/15 p-4 text-sm text-amber-100 border border-amber-300/30">
+                <p className="mt-6 rounded-xl bg-amber-500/15 p-4 text-sm text-amber-100 border border-amber-300/30">
                   {MENSAJE_SIN_CLIENT_ID}
                 </p>
               )}
 
-              <p className="mt-8 text-xs text-teal-100/70">
-                No tendrás que autorizar ningún permiso ni instalar nada.
+              <p className="mt-6 text-xs text-teal-100/75">
+                Solo confirmas tu identidad con Google: no tendrás que autorizar permisos sobre tu
+                Drive ni instalar nada.
               </p>
             </>
           )}
 
-          {fase === 'ENVIANDO' && <Cargando texto="Entrando en el expediente…" />}
+          {fase === 'ENVIANDO' && (
+            <Cargando
+              texto={
+                modo === 'RECONEXION'
+                  ? 'Verificando tu acceso y conectando el dispositivo…'
+                  : 'Activando tu acceso y abriendo el expediente…'
+              }
+            />
+          )}
 
           {fase === 'ACEPTADA' && (
             <>
               <CheckCircle2 className="h-10 w-10 text-emerald-300" aria-hidden="true" />
-              <h1 className="mt-4 text-2xl font-semibold">Ya estás dentro</h1>
-              <p className="mt-3 text-teal-50/90">
-                Tu acceso quedó activo. Desde ahora entras como en cualquier otra aplicación, sin
-                volver a usar este enlace.
+              <h1 className="mt-4 text-2xl font-semibold">
+                {recuperado ? 'Dispositivo conectado' : 'Ya estás dentro'}
+              </h1>
+              <p className="mt-3 text-sm text-teal-50/90">
+                {recuperado
+                  ? 'Reconocimos tu acceso activo en esta familia. Te llevamos directo al expediente…'
+                  : 'Tu acceso quedó activo y tu sesión quedó lista. Te llevamos directo al expediente…'}
               </p>
               <button
                 type="button"
@@ -207,23 +310,21 @@ export default function PantallaInvitacion() {
             <>
               <AlertTriangle className="h-10 w-10 text-amber-300" aria-hidden="true" />
               <h1 className="mt-4 text-2xl font-semibold">{mensaje.titulo}</h1>
-              <p className="mt-3 text-teal-50/90">{mensaje.cuerpo}</p>
+              {emailIntentado && requiereCambiarCuenta && (
+                <p className="mt-3 rounded-xl border border-amber-200/30 bg-amber-500/15 px-3.5 py-2.5 text-xs font-semibold text-amber-50">
+                  Intentaste entrar con <strong>{emailIntentado}</strong>.
+                </p>
+              )}
+              <p className="mt-3 text-sm text-teal-50/90 leading-relaxed">{mensaje.cuerpo}</p>
 
-              {/*
-                El botón solo aparece cuando reintentar puede servir de algo.
-                Uno sobre una invitación caducada es una promesa falsa.
-              */}
-              {mensaje.reintentable && (
+              {(mensaje.reintentable || requiereCambiarCuenta) && (
                 <button
                   type="button"
-                  onClick={() => {
-                    setMensaje(null);
-                    setIntento((n) => n + 1);
-                    setFase('IDENTIFICANDO');
-                  }}
-                  className="mt-8 w-full rounded-full bg-white px-6 py-3 font-semibold text-teal-800 hover:bg-teal-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+                  onClick={cambiarCuentaGoogle}
+                  className="mt-7 flex w-full items-center justify-center gap-2 rounded-full bg-white px-6 py-3 font-semibold text-teal-800 hover:bg-teal-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
                 >
-                  Probar con otra cuenta
+                  <RefreshCw className="h-4 w-4" aria-hidden="true" />
+                  <span>Cambiar de cuenta de Google</span>
                 </button>
               )}
             </>
@@ -242,7 +343,3 @@ function Cargando({ texto }: { texto: string }) {
     </div>
   );
 }
-
-// La forma de `google.accounts.id` vive ahora en `gis.ts`, con su propietario
-// único. Tenerla declarada aquí también era la señal de que esta pantalla
-// hablaba con Google por su cuenta.

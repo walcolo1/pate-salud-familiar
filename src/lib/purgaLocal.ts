@@ -1,25 +1,21 @@
 /**
- * Purga de la persistencia local — Paté · Salud Familiar (A6-F2)
+ * Purga de la persistencia local — Paté · Salud Familiar (A6-F2 + Fase 3)
  * ════════════════════════════════════════════════════════════════════════════
  *
- * Elimina de `localStorage` todo rastro del expediente al cerrar sesión.
+ * Dos niveles complementarios de higiene sobre `localStorage`:
  *
- * ESTRATEGIA: LISTA BLANCA, NO LISTA NEGRA
- * ────────────────────────────────────────
- * Se elimina cualquier clave que empiece por `pate` y no esté explícitamente
- * preservada. La dirección importa: con una lista negra, una clave nueva que
- * alguien olvide registrar sobrevive a la purga y con ella la PHI. Con lista
- * blanca, lo desconocido se borra, que es el lado correcto en el que fallar.
- *
- * NUNCA SE LEE LO QUE SE VA A BORRAR
- * ──────────────────────────────────
- * No se invoca `getItem` sobre ninguna clave que se elimina. Esto cumple la
- * decisión de A6 sobre la clave demo heredada —se purga sin abrirla— y evita
- * que PHI pase por memoria, registros o trazas durante la limpieza.
- *
- * NO SE TOCA NADA AJENO
- * ─────────────────────
- * Las claves de otras aplicaciones que compartan el origen quedan intactas.
+ *   1. `purgarPersistenciaLocal` (al cerrar sesión o superar 8 h de bloqueo):
+ *      lista blanca estricta. Elimina toda clave con prefijo `pate` salvo las
+ *      preservadas (preferencias, `deviceId`, `pate:familia:v1`, `pate:hojas:v1`
+ *      y `pate:grupos:v2`, todas con validación de contenido) y opcionalmente
+ *      la cola offline (`pate:cola:v3` / `pate:cola:v1`) si contiene lotes
+ *      pendientes por enviar.
+ *   2. `purgarCacheClinicaEnBloqueo` (al activarse `lockSession` por
+ *      inactividad o ventana nocturna): purga de inmediato toda instantánea
+ *      clínica de lectura (`pate:cache:v2:*`, `pate-salud-state:*` reales y
+ *      claves heredadas) sin invocar `getItem` sobre ellas, preservando la
+ *      sesión (`pate:sesion:v2`), el marcador de bloqueo (`pate:bloqueo:v1`),
+ *      los grupos (`pate:grupos:v2`) y la cola offline pendiente (`pate:cola:v3`).
  */
 
 import {
@@ -29,52 +25,28 @@ import {
   type AlmacenLike,
 } from './preferencias';
 import { CLAVE_SESION_FAMILIAR, leerBackend } from './invitacionEntrante';
-import { CLAVE_HOJAS_POR_CUENTA } from './hojaPorCuenta';
-import { CLAVE_COLA, leerCola } from './colaDuradera';
+import {
+  CLAVE_GRUPOS_POR_CUENTA,
+  CLAVE_HOJAS_POR_CUENTA,
+  esRegistroGruposSano,
+} from './registroGrupos';
+import { CLAVE_COLA, CLAVE_COLA_LEGADA, leerCola } from './colaDuradera';
+import { CLAVE_ESTADO_DEMO } from './origenDatos';
 
-/** Prefijo que identifica las claves de esta aplicación. */
 export const PREFIJO_APP = 'pate';
 
-/**
- * Lo único que sobrevive a un cierre de sesión. Lista cerrada.
- *
- * Deliberadamente NO incluye `pate:purga_firestore_pendiente`: en la secuencia
- * de cierre la purga local (paso i) ocurre antes que la de Firestore (paso j),
- * que vuelve a escribir su marcador justo después. Un marcador anterior que se
- * pierda aquí se reescribe de inmediato; y si el backend no es Firebase, no
- * hay caché que purgar y el marcador huérfano sobra.
- */
 export const CLAVES_PRESERVADAS: ReadonlySet<string> = new Set<string>([
-  CLAVE_PREFERENCIAS,    // pate:prefs:v1
-  CLAVE_DEVICE_ID,       // pate_salud_device_id
-  CLAVE_MIGRACION,       // pate:prefs:migrado
-  CLAVE_SESION_FAMILIAR, // pate:familia:v1 — con condición, ver abajo
-  CLAVE_HOJAS_POR_CUENTA, // pate:hojas:v1 — Bloque M2: la hoja de cada cuenta, por huella
+  CLAVE_PREFERENCIAS,      // pate:prefs:v1
+  CLAVE_DEVICE_ID,         // pate_salud_device_id
+  CLAVE_MIGRACION,         // pate:prefs:migrado
+  CLAVE_SESION_FAMILIAR,   // pate:familia:v1 — validada por valor (/exec)
+  CLAVE_HOJAS_POR_CUENTA,  // pate:hojas:v1   — validada por valor (sin PII)
+  CLAVE_GRUPOS_POR_CUENTA, // pate:grupos:v2  — validada por valor (sin PII)
 ]);
 
-/*
- * LA HOJA DE LA FAMILIA SOBREVIVE AL CIERRE DE SESIÓN (tras G4)
- * ─────────────────────────────────────────────────────────────
- * Antes se borraba con todo lo demás, y la validación en vivo enseñó el coste:
- * al volver a entrar, el aviso ámbar pedía registrar la hoja otra vez y el
- * panel decía «0 familiares», porque sin dirección no hay a quién preguntar.
- *
- * Conservarla no deja nada abierto: la /exec solo contesta a `ping` sin un
- * `id_token` de alguien que esté en la pestaña ACCESO. Lo que se va con el
- * cierre es la identidad, y esa vive en memoria.
- *
- * Pero la lista blanca preserva por NOMBRE, así que para esta clave se mira
- * también el VALOR: si lo que hay no es una dirección de Apps Script, se borra
- * como el resto. Si no, cualquier cosa guardada con este nombre —un expediente,
- * un correo— sobreviviría a la purga.
- */
-
 export interface ResultadoPurgaLocal {
-  /** Nombres de las claves eliminadas. Nunca su contenido. */
   clavesEliminadas: string[];
-  /** Claves que no se pudieron eliminar. Solo el nombre y el código. */
   errores: string[];
-  /** `true` si no se pudo acceder al almacenamiento en absoluto. */
   sinAlmacenamiento: boolean;
 }
 
@@ -87,26 +59,25 @@ function almacenPorDefecto(): AlmacenLike | null {
   }
 }
 
-/** Decide si una clave debe eliminarse. Exportada para poder probarla sola. */
 export function debeEliminarse(clave: string): boolean {
   if (CLAVES_PRESERVADAS.has(clave)) return false;
   return clave.startsWith(PREFIJO_APP);
 }
 
-/**
- * Elimina del almacenamiento local todo lo que pertenezca a la aplicación
- * salvo las claves preservadas.
- *
- * Nunca lanza: los fallos se acumulan en `errores` para que el cierre de
- * sesión pueda continuar. Un fallo al limpiar jamás debe dejar al usuario
- * dentro de una vista que muestra el expediente.
- */
 export interface OpcionesPurga {
-  /**
-   * Bloque H · conservar la cola de cambios sin enviar. Solo cuando nadie ha
-   * confirmado descartarlos: ver `descartaCola` en `cierreSesion.ts`.
-   */
   conservarCola?: boolean;
+}
+
+function clavePreservadaConValorSano(s: AlmacenLike, clave: string): boolean {
+  if (clave === CLAVE_SESION_FAMILIAR) return leerBackend(s) !== null;
+  if (clave === CLAVE_HOJAS_POR_CUENTA || clave === CLAVE_GRUPOS_POR_CUENTA) {
+    try {
+      return esRegistroGruposSano(s.getItem(clave));
+    } catch {
+      return false;
+    }
+  }
+  return true;
 }
 
 export function purgarPersistenciaLocal(
@@ -121,8 +92,6 @@ export function purgarPersistenciaLocal(
   const clavesEliminadas: string[] = [];
   const errores: string[] = [];
 
-  // Se toma una instantánea de los nombres ANTES de borrar: eliminar mientras
-  // se recorre por índice desplaza el resto y salta claves.
   const nombres: string[] = [];
   try {
     for (let i = 0; i < s.length; i++) {
@@ -134,14 +103,75 @@ export function purgarPersistenciaLocal(
   }
 
   for (const clave of nombres) {
-    // La única clave preservada que se lee: es una dirección, no un expediente.
-    const hojaValida = clave === CLAVE_SESION_FAMILIAR && leerBackend(s) !== null;
-    if (!debeEliminarse(clave) && (clave !== CLAVE_SESION_FAMILIAR || hojaValida)) continue;
-    // La cola se conserva solo si se pidió y si lo que hay es una cola: igual
-    // que la hoja, la excepción mira el valor y no solo el nombre.
-    if (clave === CLAVE_COLA && opciones.conservarCola && leerCola(s).length > 0) continue;
+    if (!debeEliminarse(clave) && clavePreservadaConValorSano(s, clave)) continue;
+
+    if (
+      (clave === CLAVE_COLA || clave === CLAVE_COLA_LEGADA) &&
+      opciones.conservarCola &&
+      leerCola(s).length > 0
+    ) {
+      continue;
+    }
+
     try {
-      // Sin getItem previo: no se lee lo que se va a borrar.
+      s.removeItem(clave);
+      clavesEliminadas.push(clave);
+    } catch {
+      errores.push(`no_eliminada:${clave}`);
+    }
+  }
+
+  return { clavesEliminadas, errores, sinAlmacenamiento: false };
+}
+
+export interface OpcionesPurgaBloqueo {
+  /** En modo DEMO conserva `pate-salud-state:demo` (datos ficticios sin PHI). */
+  conservarDemo?: boolean;
+}
+
+/**
+ * Fase 3 · Purga inmediata de instantáneas clínicas de lectura al bloquearse la
+ * sesión (`lockSession`), conservando la cola offline (`pate:cola:v3`) si tiene
+ * mutaciones pendientes, el ticket opaco (`pate:sesion:v2`), el marcador de
+ * bloqueo (`pate:bloqueo:v1`) y los grupos (`pate:grupos:v2`).
+ */
+export function purgarCacheClinicaEnBloqueo(
+  store?: AlmacenLike | null,
+  opciones: OpcionesPurgaBloqueo = {},
+): ResultadoPurgaLocal {
+  const s = store ?? almacenPorDefecto();
+  if (!s) {
+    return { clavesEliminadas: [], errores: [], sinAlmacenamiento: true };
+  }
+
+  const clavesEliminadas: string[] = [];
+  const errores: string[] = [];
+  const nombres: string[] = [];
+  try {
+    for (let i = 0; i < s.length; i++) {
+      const k = s.key(i);
+      if (k !== null) nombres.push(k);
+    }
+  } catch {
+    return { clavesEliminadas: [], errores: ['enumeracion_fallida'], sinAlmacenamiento: false };
+  }
+
+  for (const clave of nombres) {
+    if (clave === CLAVE_ESTADO_DEMO && opciones.conservarDemo) continue;
+
+    // Cola offline: se preserva si contiene lotes válidos pendientes; si está corrupta o vacía, se limpia
+    if (clave === CLAVE_COLA || clave === CLAVE_COLA_LEGADA) {
+      if (leerCola(s).length > 0) continue;
+    } else {
+      const esSnapshotClinico =
+        clave.startsWith('pate:cache:v2:') ||
+        clave.startsWith('pate-salud-state:') ||
+        clave === 'pate_salud_familiar_app_state_demo' ||
+        clave === ['pate', 'salud', 'active', 'user'].join('_');
+      if (!esSnapshotClinico) continue;
+    }
+
+    try {
       s.removeItem(clave);
       clavesEliminadas.push(clave);
     } catch {

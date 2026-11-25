@@ -336,15 +336,15 @@ export const ASUNTO_INVITACION = 'Te han dado acceso a un expediente familiar';
 export const PLANTILLA_CORREO_INVITACION = [
   'Hola,',
   '',
-  'Alguien te ha dado acceso a un expediente familiar en Paté.',
+  'Te han dado acceso a un expediente familiar en Paté · Salud Familiar.',
   '',
-  'Para entrar, abre este enlace e inicia sesión con la cuenta de Google a la',
-  'que llegó este correo:',
+  'Para entrar, abre este enlace e inicia sesión con la cuenta de Google (Gmail) a la',
+  'que fue enviada esta invitación:',
   '',
   '{{enlace}}',
   '',
   'El enlace caduca en ' + DIAS_VIGENCIA_INVITACION + ' días y solo se puede usar una vez.',
-  'Solo funciona desde la cuenta a la que se envió: reenviarlo no sirve de nada.',
+  'Importante: solo funciona con la cuenta de Google (Gmail) invitada. Reenviarlo a otra cuenta no sirve de nada.',
   '',
   'Si no esperabas este correo, no hagas nada. Sin abrir el enlace no ocurre',
   'nada en ninguna parte.',
@@ -354,7 +354,7 @@ export const PLANTILLA_CORREO_INVITACION = [
  * Lo que NUNCA puede aparecer en el cuerpo de una invitación.
  *
  * Es un trinquete, no documentación: hay una prueba que lo recorre. Si alguien
- * personaliza el correo «solo un poco», se pone roja.
+ * personaliza el correo con datos sensibles o de pacientes, se pone roja.
  */
 export const PROHIBIDO_EN_CORREO: readonly string[] = [
   '{{nombre',
@@ -367,12 +367,39 @@ export const PROHIBIDO_EN_CORREO: readonly string[] = [
   '{{medicamento',
 ];
 
-/** El cuerpo final. Sustituye el enlace y nada más. */
-export function cuerpoInvitacion(enlace: string): string {
+/**
+ * Limpia el nombre de la familia (`CONFIG.nombre_familia`) antes de incluirlo
+ * en el cuerpo del correo: rechaza correos (`@`), etiquetas HTML y saltos de
+ * línea para impedir fugas o inyecciones.
+ */
+export function sanitizarNombreFamiliaCorreo(nombre: unknown): string {
+  if (typeof nombre !== 'string') return '';
+  const limpio = nombre
+    .replace(/[\u0000-\u001f\u007f<>]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 60);
+  if (!limpio || limpio.indexOf('@') !== -1) return '';
+  return limpio;
+}
+
+/**
+ * El cuerpo final del correo de invitación. Sustituye el enlace y, si existe
+ * un nombre de familia sano en `CONFIG.nombre_familia`, lo incorpora en la
+ * apertura sin incluir nunca datos clínicos ni correos.
+ */
+export function cuerpoInvitacion(enlace: string, nombreFamilia?: unknown): string {
   if (typeof enlace !== 'string' || enlace.trim().length === 0) {
     throw new Error('PAYLOAD: una invitación sin enlace no sirve de nada');
   }
-  return PLANTILLA_CORREO_INVITACION.split('{{enlace}}').join(enlace.trim());
+  const fam = sanitizarNombreFamiliaCorreo(nombreFamilia);
+  const base = fam
+    ? PLANTILLA_CORREO_INVITACION.replace(
+        'a un expediente familiar',
+        'al expediente familiar «' + fam + '»',
+      )
+    : PLANTILLA_CORREO_INVITACION;
+  return base.split('{{enlace}}').join(enlace.trim());
 }
 
 /** Qué marcadores prohibidos lleva un texto. Para la prueba, y para dormir. */
@@ -444,6 +471,7 @@ export interface ResumenAcceso {
   email: string;
   rol: string;
   pacientes: string;
+  pacientePropio: string;
   estado: EstadoInvitacion;
   expira: string;
   invitadoPor: string;
@@ -481,6 +509,7 @@ export function resumenAccesos(
       email,
       rol,
       pacientes: String(f.pacientes_asignados == null ? '' : f.pacientes_asignados).trim(),
+      pacientePropio: String(f.paciente_propio == null ? '' : f.paciente_propio).trim(),
       estado,
       expira: String(f.token_expira == null ? '' : f.token_expira),
       invitadoPor: String(f.invitado_por == null ? '' : f.invitado_por),

@@ -85,42 +85,42 @@ export default function LoginPage() {
     <div className="min-h-screen flex flex-col justify-between p-8 bg-gradient-to-tr from-teal-800 via-teal-700 to-slate-900 text-white font-sans">
       
       {/* ── Top Branding Section ────────────────────────────────────────── */}
-      <div className="flex-1 flex flex-col items-center justify-center text-center gap-6 mt-12 max-w-md mx-auto select-none">
+      <div className="flex-1 flex flex-col items-center justify-center text-center gap-6 mt-12 max-w-md mx-auto">
         <div className="h-20 w-20 rounded-3xl bg-white/10 backdrop-blur-md flex items-center justify-center border border-white/20 shadow-xl shadow-teal-900/30 scale-100 hover:scale-105 active:scale-95 transition-all duration-300">
           <Activity className="h-10 w-10 text-white animate-pulse" />
         </div>
         <div>
           <h1 className="text-4xl font-extrabold tracking-tight">Paté</h1>
-          <p className="text-lg font-light text-teal-100/90 tracking-wide">Salud Familiar</p>
+          <p className="text-lg font-light text-teal-100 tracking-wide">Salud Familiar</p>
         </div>
-        <p className="text-sm text-teal-100/70 max-w-xs leading-relaxed">
+        <p className="text-sm text-teal-50/90 max-w-xs leading-relaxed">
           Toda la salud de tu núcleo familiar, expedientes y vacunas organizados en un solo lugar con respaldo seguro.
         </p>
       </div>
 
       {/* ── Bottom Action Section ───────────────────────────────────────── */}
-      <div className="max-w-md w-full mx-auto flex flex-col gap-6 select-none mt-8" id="loginContainer">
+      <div className="max-w-md w-full mx-auto flex flex-col gap-6 mt-8" id="loginContainer">
         
         {/* Renderizado Condicional del Botón según la configuración de variables de entorno */}
         {clientId ? (
-          <div className="flex flex-col gap-3 items-center w-full select-none">
+          <div className="flex flex-col gap-3 items-center w-full">
             <div 
               id="googleBtnParent" 
               className="w-full min-h-12 flex justify-center scale-100 hover:scale-102 active:scale-98 transition-all duration-200" 
             />
             {localLoading && (
-              <div className="flex items-center gap-2 text-xs font-semibold text-teal-200/80">
-                <div className="h-4.5 w-4.5 border-2 border-teal-300 border-t-transparent rounded-full animate-spin" />
+              <div className="flex items-center gap-2 text-xs font-semibold text-teal-100">
+                <div className="h-4.5 w-4.5 border-2 border-teal-200 border-t-transparent rounded-full animate-spin" />
                 <span>Iniciando sesión con Google...</span>
               </div>
             )}
-            <p className="text-[9px] text-teal-200/50 leading-relaxed font-bold tracking-wide mt-1 text-center">
+            <p className="text-xs text-teal-100/85 leading-relaxed font-semibold tracking-wide mt-1 text-center">
               Autenticación de sesión operada y provista directamente por Google OAuth.
             </p>
             <button
               onClick={handleSignIn}
               disabled={isLoading || localLoading}
-              className="mt-3 text-xs font-bold text-teal-200/60 hover:text-teal-100 transition-colors duration-200 underline decoration-dashed decoration-teal-200/30 underline-offset-4"
+              className="mt-3 text-xs font-bold text-teal-100 hover:text-white transition-colors duration-200 underline decoration-dashed decoration-teal-100/60 underline-offset-4"
             >
               ¿Quieres probar la app sin tu cuenta de Google? Iniciar en Modo Demostración
             </button>
@@ -130,7 +130,7 @@ export default function LoginPage() {
           <div
             id="error-config-client-id"
             role="alert"
-            className="flex flex-col gap-3 p-4 bg-amber-600/10 border border-amber-500/20 rounded-2xl text-center select-none text-amber-100"
+            className="flex flex-col gap-3 p-4 bg-amber-600/10 border border-amber-500/20 rounded-2xl text-center text-amber-100"
           >
             <div className="flex items-center justify-center gap-1.5 font-black text-xs text-amber-300">
               <AlertTriangle className="h-4 w-4 shrink-0" />

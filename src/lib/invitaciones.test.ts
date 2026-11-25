@@ -19,6 +19,7 @@ import {
   haCaducado,
   igualesEnTiempoConstante,
   marcadoresProhibidos,
+  sanitizarNombreFamiliaCorreo,
   validarAceptacion,
   validarInvitacion,
   type FilaInvitacion,
@@ -385,10 +386,19 @@ describe('enlaceInvitacion', () => {
 describe('el cuerpo del correo es aséptico', () => {
   const ENLACE = 'https://pate.example.com/invitacion?t=' + TOKEN + '&backend=x';
 
-  it('sustituye el enlace y nada más', () => {
+  it('sustituye el enlace e incluye nombre de familia saneado y recordatorio Gmail (Fase 4)', () => {
     const cuerpo = cuerpoInvitacion(ENLACE);
     expect(cuerpo).toContain(ENLACE);
     expect(cuerpo).not.toContain('{{');
+    expect(cuerpo.toLowerCase()).toContain('gmail');
+
+    const conFamilia = cuerpoInvitacion(ENLACE, 'Familia Norte');
+    expect(conFamilia).toContain('«Familia Norte»');
+    expect(conFamilia).toContain(ENLACE);
+
+    // Un correo o HTML inyectado como nombre de familia se descarta
+    expect(sanitizarNombreFamiliaCorreo('correo@example.invalid')).toBe('');
+    expect(cuerpoInvitacion(ENLACE, 'correo@example.invalid')).not.toContain('correo@example.invalid');
   });
 
   it('el asunto no dice de quién ni de qué familia', () => {
@@ -544,7 +554,7 @@ describe('resumenAccesos', () => {
   const ahora = Date.parse('2026-10-18T12:00:00Z');
   const filas = [
     { email: 'Titular@x.com', rol: 'TITULAR', estado: 'ACTIVO' },
-    { email: 'ana@x.com', rol: 'MIEMBRO', pacientes_asignados: 'm1', estado: 'INVITADO', token_hash: 'h', token_expira: '2026-10-25T00:00:00Z' },
+    { email: 'ana@x.com', rol: 'MIEMBRO', pacientes_asignados: 'm1', paciente_propio: 'm1', estado: 'INVITADO', token_hash: 'h', token_expira: '2026-10-25T00:00:00Z' },
     { email: 'luis@x.com', rol: 'LECTOR', pacientes_asignados: '*', estado: 'INVITADO', token_hash: 'h', token_expira: '2026-10-01T00:00:00Z' },
     { email: 'eva@x.com', rol: 'CUIDADOR', pacientes_asignados: '*', estado: 'ACTIVO' },
     { email: 'rita@x.com', rol: 'LECTOR', estado: 'REVOCADO' },
@@ -558,6 +568,7 @@ describe('resumenAccesos', () => {
       ['eva@x.com', 'ACEPTADA'],
       ['rita@x.com', 'REVOCADA'],
     ]);
+    expect(r[0].pacientePropio).toBe('m1');
     expect(JSON.stringify(r)).not.toContain('token_hash');
     expect(r.every((a) => !('tokenHash' in a))).toBe(true);
   });

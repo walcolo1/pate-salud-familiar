@@ -10,9 +10,26 @@ import { sesionBackend, sesionDeLaAplicacion } from '../lib/identidad';
 import { CargaAlEntrar } from '../lib/cargaAlEntrar';
 import { VigiaSesion } from '../lib/vigiaSesion';
 import { ColaDuradera } from '../lib/colaDuradera';
-import { huellaCuenta } from '../lib/huellaCuenta';
+import { huellaBackend, huellaCuenta } from '../lib/huellaCuenta';
+import {
+  activarGrupoDeCuenta,
+  actualizarMetadatosGrupo,
+  grupoActivoDeCuenta,
+  listarGruposDeCuenta,
+  retirarGrupoDeCuenta,
+  type GrupoRegistrado,
+} from '../lib/registroGrupos';
 import { sujetoDe } from '../lib/sesionGoogle';
-import { esTicketSesion } from '../lib/autenticacion';
+import { esTicketSesion, normalizarEmail } from '../lib/autenticacion';
+import type { MiAccesoExpediente } from '../lib/router';
+import { resolverCapacidadesUi, type CapacidadesUi } from '../lib/permisosUi';
+import type {
+  FamilyInvitation,
+  FamilyAccess,
+  FamilyRole,
+  OpcionesAlcanceAcceso,
+  ResultadoCreacionInvitacion,
+} from '../lib/tiposAcceso';
 import { fusionarMascotas, hayAlgo } from '../lib/fusionMascotas';
 import {
   DespachadorCola,
@@ -28,21 +45,20 @@ import { decodeGoogleToken } from '../lib/googleAuth';
 import { clientIdConfigurado } from '../lib/importacionManual';
 import { getDataRepository, resetDataRepository } from '../lib/dataRepository';
 import type { DataUpdate, RepositoryContext } from '../lib/dataRepository';
-import type { FamilyInvitation, FamilyAccess } from '../lib/tiposAcceso';
 
-import { 
-  UserAccount, 
-  FamilyGroup, 
-  FamilyMember, 
-  HealthProfile, 
-  MedicalAppointment, 
-  PeriodicCheckup, 
-  VaccineRecord, 
-  MedicalExam, 
-  ExamResult, 
-  ClinicalDocument, 
-  MedicalHistoryEvent, 
-  Reminder, 
+import {
+  UserAccount,
+  FamilyGroup,
+  FamilyMember,
+  HealthProfile,
+  MedicalAppointment,
+  PeriodicCheckup,
+  VaccineRecord,
+  MedicalExam,
+  ExamResult,
+  ClinicalDocument,
+  MedicalHistoryEvent,
+  Reminder,
   FollowUpTask,
   ReminderStatus,
   HealthEventStatus,
@@ -55,20 +71,20 @@ import {
   DoseReminderStatus,
   DataIntegrityReport
 } from '../domain/models';
-import { 
-  mockUser, 
-  mockFamilyGroup, 
-  mockMembers, 
-  mockHealthProfiles, 
-  mockAppointments, 
-  mockCheckups, 
-  mockVaccines, 
-  mockExams, 
-  mockExamResults, 
-  mockDocuments, 
-  mockHistory, 
-  mockReminders, 
-  mockTasks 
+import {
+  mockUser,
+  mockFamilyGroup,
+  mockMembers,
+  mockHealthProfiles,
+  mockAppointments,
+  mockCheckups,
+  mockVaccines,
+  mockExams,
+  mockExamResults,
+  mockDocuments,
+  mockHistory,
+  mockReminders,
+  mockTasks
 } from '../data/mockData';
 import { MENSAJE_ILEGIBLE } from '../lib/lecturaExpediente';
 import {
@@ -99,7 +115,10 @@ import {
   guardarPreferencias,
   migrarPreferenciasDesdeEstado,
 } from '../lib/preferencias';
-import { purgarPersistenciaLocal } from '../lib/purgaLocal';
+import {
+  purgarCacheClinicaEnBloqueo,
+  purgarPersistenciaLocal,
+} from '../lib/purgaLocal';
 import {
   purgarCacheFirestore,
   ejecutarPurgaDiferidaSiProcede,
@@ -127,14 +146,17 @@ import {
   validarImportacion,
   type ResultadoImportacion,
 } from '../lib/origenDatos';
-import { resolveDrivePath, uploadFile, shareFileWithUser, revokeFileShare } from '../lib/googleDrive';
-import { createCalendarEvent, createMedicationDoseCalendarEvent } from '../lib/googleCalendar';
 import {
-  ensureOperationalToken,
-  ensureDriveToken,
-  ensureCalendarToken,
-  invalidateAllTokens,
-} from '../lib/googleTokenManager';
+  GestorUrlsBlob,
+  descargarDocumentoProxy,
+  esUrlDriveHistoricaSegura,
+  mensajeErrorDocumentoProxy,
+  subirDocumentoProxy,
+} from '../lib/documentosProxy';
+import { sincronizarCitaCalendarioBackend } from '../lib/enlaceCalendario';
+import VisorDocumentoModal, {
+  type EstadoVisorDocumento,
+} from '../components/documentos/VisorDocumentoModal';
 import {
   crearBorradorDesdeTexto,
 } from '../lib/importacionManual';
@@ -189,10 +211,10 @@ export const mergeMemberSafely = (localMember: FamilyMember, remoteMember: Famil
   if (localDeleted || remoteDeleted) {
     const localDelTime = localMember.deletedAt ? new Date(localMember.deletedAt).getTime() : (localMember.status === 'DELETED' ? localUpdate : 0);
     const remoteDelTime = remoteMember.deletedAt ? new Date(remoteMember.deletedAt).getTime() : (remoteMember.status === 'DELETED' ? remoteUpdate : 0);
-    
+
     const maxDelTime = Math.max(localDelTime, remoteDelTime);
     const maxUpdateTime = Math.max(localUpdate, remoteUpdate);
-    
+
     if (maxDelTime >= maxUpdateTime || (localDeleted && !remoteDeleted && localUpdate >= remoteUpdate) || (remoteDeleted && !localDeleted && remoteUpdate >= localUpdate)) {
       baseMember.status = 'DELETED';
       baseMember.deletedAt = localDelTime > remoteDelTime ? (localMember.deletedAt || localMember.updatedAt) : (remoteMember.deletedAt || remoteMember.updatedAt);
@@ -283,7 +305,7 @@ interface AppContextProps {
   errorCarga: string | null;
   /** Vuelve a intentar la carga inicial que falló. */
   reintentarCarga: () => void;
-  
+
   // Google Drive specific states
   driveAccessToken: string | null;
   driveStatus: 'disconnected' | 'connected' | 'connecting' | 'authorizing' | 'subiendo' | 'subido' | 'error';
@@ -297,7 +319,7 @@ interface AppContextProps {
   lastCalendarAuthTime: string | null;
 
   // Google Sheets specific states
-  
+
   signIn: (googleUser?: Omit<UserAccount, 'id' | 'createdAt'>, idToken?: string) => Promise<void>;
   signOut: () => Promise<void>;
   addMember: (member: Omit<FamilyMember, 'id' | 'familyGroupId'>, customId?: string) => void;
@@ -316,12 +338,14 @@ interface AppContextProps {
     opciones?: { sinHistorial?: boolean },
   ) => void;
   uploadDocument: (memberId: string, doc: { fileName: string; fileType: string; description?: string }, file?: File) => Promise<string>;
+  abrirDocumento: (doc: ClinicalDocument) => Promise<void>;
+  cerrarVisorDocumento: () => void;
   deleteDocument: (id: string) => void;
   completeTask: (id: string) => void;
   toggleReminder: (id: string) => void;
   setDriveSync: (enabled: boolean) => void;
   setCalendarSync: (enabled: boolean) => void;
-  
+
   // Google Drive Actions
   connectDrive: () => Promise<string | null>;
 
@@ -341,7 +365,7 @@ interface AppContextProps {
   inactivateMember: (id: string) => void;
   reactivateMember: (id: string) => void;
   runAppointmentRetentionCleanup: () => void;
-  
+
   // Métodos de administración local y persistencia
   clearAllData: () => void;
   restoreDemoData: () => void;
@@ -517,14 +541,36 @@ interface AppContextProps {
   cambiosRetenidos: number;
   /** Dibuja el botón de Google para volver a entrar sin salir de la pantalla. */
   renderizarBotonGoogle: (destino: HTMLElement | null) => void;
-  /** Comprueba la URL del `/exec` con `ping` y, si cuadra, la guarda. */
-  registrarHojaFamiliar: (url: string) => Promise<ResultadoRegistro>;
+  /** Comprueba la URL del `/exec` con `ping` y, si cuadra, la guarda como grupo activo. */
+  registrarHojaFamiliar: (url: string, aliasFamilia?: string) => Promise<ResultadoRegistro>;
+  /** Fase 3 · Grupos familiares registrados para la cuenta activa en este navegador. */
+  gruposFamiliares: GrupoRegistrado[];
+  /** Fase 3 · Grupo familiar actualmente seleccionado para la cuenta activa. */
+  grupoActivo: GrupoRegistrado | null;
+  /** Fase 3 · Cambia de familia activa descartando todo estado en memoria de la anterior. */
+  cambiarFamiliaActiva: (idGrupo: string) => Promise<void>;
+  /** Fase 3 · Retira un grupo del registro local de la cuenta activa en este navegador. */
+  retirarGrupoFamiliar: (idGrupo: string) => void;
   /** Cierre de G4 · la dirección de la hoja del Web App. Solo el titular; no se guarda. */
   urlDeLaHojaFamiliar: () => Promise<string>;
   familyId: string | null;
+  /** Fase 4 · Rol y alcance reales devueltos por `leerExpediente`. */
+  miAcceso: MiAccesoExpediente | null;
+  /** Fase 4 · Capacidades efectivas de la interfaz derivadas del rol real. */
+  capacidades: CapacidadesUi;
   pendingInvitations: FamilyInvitation[];
   invitations: FamilyInvitation[];
   createInvitation: (email: string, memberId: string, role: 'OWNER' | 'MEMBER' | 'CAREGIVER' | 'VIEWER') => Promise<string>;
+  invitarConEnlace: (
+    email: string,
+    role: FamilyRole,
+    alcance: OpcionesAlcanceAcceso,
+  ) => Promise<ResultadoCreacionInvitacion>;
+  cambiarRolAcceso: (
+    email: string,
+    role: FamilyRole,
+    alcance: OpcionesAlcanceAcceso,
+  ) => Promise<void>;
   refrescarInvitaciones: () => Promise<void>;
   acceptInvitation: (targetFamilyId: string, invitationId: string) => Promise<void>;
   revokeInvitation: (invitationId: string) => Promise<void>;
@@ -592,6 +638,32 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [petModules, setPetModules] = useState<ModulosMascota>(MODULOS_VACIOS);
   const [pendingInvitations, setPendingInvitations] = useState<FamilyInvitation[]>([]);
   const [invitations, setInvitations] = useState<FamilyInvitation[]>([]);
+  const [gruposFamiliares, setGruposFamiliares] = useState<GrupoRegistrado[]>([]);
+  const [grupoActivo, setGrupoActivo] = useState<GrupoRegistrado | null>(null);
+  const [miAccesoRemoto, setMiAccesoRemoto] = useState<MiAccesoExpediente | null>(null);
+  const miAccesoRemotoRef = useRef<MiAccesoExpediente | null>(null);
+  useEffect(() => {
+    miAccesoRemotoRef.current = miAccesoRemoto;
+  }, [miAccesoRemoto]);
+  /** Contador monotónico para descartar respuestas en vuelo de una familia saliente. */
+  const generacionContextoRef = useRef<number>(0);
+  const [visorDoc, setVisorDoc] = useState<EstadoVisorDocumento | null>(null);
+  const gestorBlobRef = useRef<GestorUrlsBlob | null>(null);
+  const obtenerGestorBlob = useCallback((): GestorUrlsBlob => {
+    if (gestorBlobRef.current === null) {
+      gestorBlobRef.current = new GestorUrlsBlob();
+    }
+    return gestorBlobRef.current;
+  }, []);
+  const cerrarVisorDocumento = useCallback(() => {
+    gestorBlobRef.current?.revocarTodas();
+    setVisorDoc(null);
+  }, []);
+  useEffect(() => {
+    return () => {
+      gestorBlobRef.current?.revocarTodas();
+    };
+  }, []);
 
   // Refs to prevent React state stale closures during async sync/pull operations
   /**
@@ -629,19 +701,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setPendingSyncCount(cola.longitud);
     pendingSyncCountRef.current = cola.longitud;
 
-    // Bloque I · migración de la cola v1, que no sabía de quién era cada lote.
-    // Se atribuye a la cuenta que estaba dentro cuando se abrió esta pestaña:
-    // es la que los hizo, porque un cierre de sesión la habría borrado del
-    // almacenamiento. Si no hay nadie —un cierre automático—, se quedan sin
-    // dueño y no los envía nadie; el diálogo de cierre deja descartarlos.
-    if (cola.lotes().some((l) => l.cuenta === null)) {
+    // Fase 3 · migración de lotes heredados (v1 sin cuenta o v2 sin backend)
+    // hacia la pareja `(cuenta, backend)` activa en este momento.
+    if (cola.lotes().some((l) => l.cuenta === null || l.backend === null)) {
       const activo = getActiveUser();
       const sub = activo && activo !== 'demo' && activo.provider === 'google' ? activo.googleId : null;
-      if (sub) {
-        void huellaCuenta(cola.sal, sub)
-          .then((h) => cola.atribuirSinCuenta(h))
+      const url = sesionBackend().url();
+      if (sub && url) {
+        void Promise.all([huellaCuenta(cola.sal, sub), huellaBackend(cola.sal, url)])
+          .then(([hCuenta, hBackend]) => cola.atribuirSinCuenta(hCuenta, hBackend))
           .catch(() => {
-            /* sin WebCrypto se quedan sin dueño: retenidos, nunca enviados con otra cuenta */
+            /* sin WebCrypto se quedan sin destino: retenidos, nunca enviados a otra familia */
           });
       }
     }
@@ -686,23 +756,57 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   useEffect(
     () =>
       sesionDeLaAplicacion.alRecibir(() => {
+        if (typeof window !== 'undefined' && window.location.pathname.startsWith('/invitacion')) {
+          return;
+        }
+        const subCred = sujetoDe(sesionDeLaAplicacion.credencialEnMemoria);
+        const subActual = usuarioActivoRef.current?.googleId ?? null;
+        if (subCred && subActual && subCred !== subActual) {
+          return;
+        }
         vigiaRef.current?.llegoCredencial();
         setOpSyncError(null);
         void cargaAlEntrarRef.current?.intentar();
       }),
     [],
   );
+  const refrescarEstadoGrupos = useCallback((subExplicito?: string | null) => {
+    if (typeof window === 'undefined') return;
+    const sub =
+      subExplicito !== undefined
+        ? subExplicito
+        : usuarioActivoRef.current?.provider === 'google'
+          ? usuarioActivoRef.current.googleId
+          : sujetoDe(sesionDeLaAplicacion.credencialEnMemoria);
+    if (sub) {
+      setGruposFamiliares(listarGruposDeCuenta(window.localStorage, sub));
+      setGrupoActivo(grupoActivoDeCuenta(window.localStorage, sub));
+    } else {
+      setGruposFamiliares([]);
+      setGrupoActivo(null);
+    }
+    setHojaRegistrada(sesionBackend().url() !== null);
+  }, []);
+
   useEffect(() => {
     const deGoogle = user?.provider === 'google';
     vigiaRef.current?.usuarioActivo(deGoogle);
-    // Bloque M2 · la hoja depende de la cuenta: al cambiar de cuenta se
-    // vuelve a resolver (la suya, la que trajo su `?hoja=`, o el defecto) y
-    // el «sin acceso» de la anterior no se hereda.
+    // Fase 3 · al cambiar de cuenta se resuelve su registro multi-familia y se
+    // sincroniza el ticket particionado sin mezclar sesiones.
+    const sub = deGoogle ? (user?.googleId ?? null) : null;
+    if (typeof window !== 'undefined' && sub) {
+      setGruposFamiliares(listarGruposDeCuenta(window.localStorage, sub));
+      setGrupoActivo(grupoActivoDeCuenta(window.localStorage, sub));
+    } else {
+      setGruposFamiliares([]);
+      setGrupoActivo(null);
+    }
     setHojaRegistrada(sesionBackend().url() !== null);
     setSinAcceso(false);
+    sesionDeLaAplicacion.sincronizarContexto();
     if (deGoogle) void cargaAlEntrarRef.current?.intentar();
-  }, [user?.email, user?.provider]);
-  const cargarExpedienteRef = useRef<() => Promise<void>>(async () => {});
+  }, [user?.email, user?.googleId, user?.provider]);
+  const cargarExpedienteRef = useRef<() => Promise<void>>(async () => { });
   const cargaAlEntrarRef = useRef<CargaAlEntrar | null>(null);
   if (cargaAlEntrarRef.current === null) {
     cargaAlEntrarRef.current = new CargaAlEntrar({
@@ -712,10 +816,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       // no se intentaría otra vez. Con la sesión persistente la identidad está
       // desde el primer instante —antes llegaba segundos después con GIS— y
       // ese orden dejaba el expediente sin recargar tras un F5.
-      hayIdentidad: () =>
-        sesionDeLaAplicacion.vigente &&
-        usuarioActivoRef.current?.provider === 'google' &&
-        origenDatosRef.current === 'REAL',
+      hayIdentidad: () => {
+        if (typeof window !== 'undefined' && window.location.pathname.startsWith('/invitacion')) {
+          return false;
+        }
+        const subActual = usuarioActivoRef.current?.googleId ?? null;
+        const subCred = sujetoDe(sesionDeLaAplicacion.credencialEnMemoria);
+        if (subCred && subActual && subCred !== subActual) return false;
+        return (
+          sesionDeLaAplicacion.vigente &&
+          usuarioActivoRef.current?.provider === 'google' &&
+          origenDatosRef.current === 'REAL'
+        );
+      },
       cargar: () => cargarExpedienteRef.current(),
       alCambiarCargando: setCargandoExpediente,
     });
@@ -820,25 +933,36 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     colaRef.current = new ColaDuradera(almacen);
     despachadorRef.current = new DespachadorCola({
       cola: colaRef.current,
-      enviar: async (mutaciones) => {
+      enviar: async (mutaciones, destinoConfirmado) => {
+        const urlActual = sesionBackend().url();
+        const huellaUrl =
+          urlActual && colaRef.current ? await huellaBackend(colaRef.current.sal, urlActual) : null;
+        if (!urlActual || huellaUrl !== destinoConfirmado.backend) {
+          throw Object.assign(new Error('familia cambiada durante el despacho'), {
+            codigo: 'CAMBIO_CONTEXTO',
+            reintentable: true,
+          });
+        }
         const repo = await getDataRepository();
         if (!repo.enviarLote) throw new Error('el repositorio no envía lotes');
         await enviarConRepositorio(repo as { enviarLote(m: Mutacion[]): Promise<void> })(mutaciones);
       },
-      // Bloque I · la cuenta de la credencial con la que se va a enviar. Solo
-      // salen los lotes que hizo esa cuenta.
-      cuentaActiva: async () => {
+      // Fase 3 · verifica explícitamente AMBAS huellas `(cuenta, backend)` antes
+      // de despachar cualquier lote pendiente.
+      contextoActivo: async () => {
         const credencial = await sesionDeLaAplicacion.idToken();
-        // Con la sesión persistente la credencial es un ticket, que no lleva
-        // `sub` a propósito. El ticket se emitió para la cuenta que entró y se
-        // descarta con cualquier credencial nueva o cierre de sesión, así que
-        // la cuenta es la del usuario activo.
         const sub = esTicketSesion(credencial)
           ? usuarioActivoRef.current?.provider === 'google'
             ? usuarioActivoRef.current.googleId
             : null
           : sujetoDe(credencial);
-        return sub && colaRef.current ? huellaCuenta(colaRef.current.sal, sub) : null;
+        const url = sesionBackend().url();
+        if (!sub || !url || !colaRef.current) return null;
+        const [cuenta, backend] = await Promise.all([
+          huellaCuenta(colaRef.current.sal, sub),
+          huellaBackend(colaRef.current.sal, url),
+        ]);
+        return { cuenta, backend };
       },
       alCambiar: (n) => {
         setPendingSyncCount(n);
@@ -1092,10 +1216,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
     try {
       const activeUser = getActiveUser();
-      
+
       if (activeUser) {
-        const userEmailOrId = activeUser === 'demo' ? 'demo' : (activeUser.googleId || activeUser.email);
-        const lectura = loadAppStateDetallado(userEmailOrId);
+        const claveUsuario = activeUser === 'demo' ? 'demo' : (activeUser.googleId || null);
+        const lectura = loadAppStateDetallado(claveUsuario);
         // C2 · Un expediente ilegible NO es un expediente vacío. Antes ambos
         // llegaban aquí como `null` y la pantalla decía «aún no tienes
         // miembros registrados» sobre un historial clínico intacto y sin abrir.
@@ -1105,7 +1229,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           return;
         }
         const savedState = lectura.estado === 'OK' ? (lectura.datos as unknown as SavedAppState) : null;
-        
+
         if (savedState) {
           if (activeUser === 'demo') {
             setUser({
@@ -1116,7 +1240,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           } else {
             setUser(activeUser);
           }
-          
+
           // Sanitización y carga de miembros
           const sanitizedMembers = (savedState.members || []).map(m => ({
             ...m,
@@ -1124,14 +1248,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           }));
           setMembers(sanitizedMembers);
           setHealthProfiles(savedState.healthProfiles || {});
-          
+
           const sanitizedAppointments = (savedState.appointments || []).map(a => ({
             ...a,
             retentionStatus: a.retentionStatus || 'ACTIVE',
             completedAt: a.status === 'COMPLETED' && !a.completedAt ? a.scheduledAt : a.completedAt
           }));
           setAppointments(sanitizedAppointments);
-          
+
           setCheckups(savedState.checkups || []);
           setVaccines(savedState.vaccines || []);
           setExams(savedState.exams || []);
@@ -1175,7 +1299,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           setLastPushAt(savedState.lastPushAt || null);
           setSyncStrategy(savedState.syncStrategy || 'LAST_WRITE_WINS');
           setLastKnownRevision(savedState.lastKnownRevision || 0);
-          
+
           let devId = savedState.deviceId;
           if (!devId && typeof window !== 'undefined') {
             devId = window.localStorage.getItem('pate_salud_device_id');
@@ -1262,7 +1386,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             ]);
             setAppointmentCandidates([]);
           }
-          
+
           let devId = typeof window !== 'undefined' ? window.localStorage.getItem('pate_salud_device_id') : null;
           if (!devId) {
             devId = `dev-${Date.now()}-${Math.random().toString(36).substring(2, 11)}`;
@@ -1297,7 +1421,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setCalendarSyncEnabled(true);
         setSimulatedRole(null);
         setSimulatedEmail(null);
-        
+
         setLastSyncAt(null);
         setLastPullAt(null);
         setLastPushAt(null);
@@ -1314,7 +1438,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           }
         ]);
         setAppointmentCandidates([]);
-        
+
         let devId = typeof window !== 'undefined' ? window.localStorage.getItem('pate_salud_device_id') : null;
         if (!devId) {
           devId = `dev-${Date.now()}-${Math.random().toString(36).substring(2, 11)}`;
@@ -1395,9 +1519,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (escrituraSuspendidaRef.current) return; // A6: purga o bloqueo en curso — no sobrescribir el snapshot
     if (isLoading) return; // Evita sobreescribir con estados vacíos durante la carga inicial
     if (!user) return; // Evita guardar estados vacíos cuando no hay sesión activa (evita borrar demo en logout)
-    
-    const userEmailOrId = user.provider === 'google' ? (user.googleId || user.email) : 'demo';
-    
+
+    const claveUsuario = user.provider === 'google' ? user.googleId : 'demo';
+    if (user.provider === 'google' && !claveUsuario) return;
+
     saveAppState({
       user,
       members,
@@ -1425,10 +1550,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       lastKnownRevision,
       emailSources,
       appointmentCandidates,
-        // Bloque B · El escaneo de Gmail ya no existe. Estos campos se escriben
-        // con su valor inerte para no cambiar el esquema ni forzar una
-        // migración de datos ya guardados. Solo la preferencia de citas
-        // futuras sigue viva, y la usa la importación manual.
+      // Bloque B · El escaneo de Gmail ya no existe. Estos campos se escriben
+      // con su valor inerte para no cambiar el esquema ni forzar una
+      // migración de datos ya guardados. Solo la preferencia de citas
+      // futuras sigue viva, y la usa la importación manual.
       gmailAutoScanEnabled: false,
       gmailScanTime: '00:00',
       lastGmailScanAt: null,
@@ -1443,7 +1568,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       petVaccines,
       petHistory,
       petModules
-    }, userEmailOrId);
+    }, claveUsuario);
   }, [
     user,
     members,
@@ -1494,7 +1619,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       console.warn(`[AppContext] Skipping settings persist because user role ${role} is not OWNER or CAREGIVER`);
       return;
     }
-    
+
     persistirPorMutacion(async (repo, ctx) => {
       await repo.saveSettings(ctx, {
         // Bloque B · El escaneo de Gmail ya no existe. Estos campos se escriben
@@ -1542,6 +1667,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
     const { desconectar } = conectarSondeo(ventana, {
       obtenerRevision: async () => {
+        if (typeof window !== 'undefined' && window.location.pathname.startsWith('/invitacion')) {
+          return 0;
+        }
+        const subActual = usuarioActivoRef.current?.googleId ?? null;
+        const subCred = sujetoDe(sesionDeLaAplicacion.credencialEnMemoria);
+        if (subCred && subActual && subCred !== subActual) return 0;
         const repo = await getDataRepository();
         const revision = await ((repo as { revision?: () => Promise<number> }).revision?.() ?? 0);
 
@@ -1591,7 +1722,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
    */
   useEffect(() => {
     if (purgaDiferidaPendiente) return;
-    if (typeof window !== 'undefined' && window.location.pathname.startsWith('/invitacion')) return;
+    if (
+      typeof window !== 'undefined' &&
+      (window.location.pathname.startsWith('/invitacion') ||
+        (window.location.pathname === '/' && hojaDelEnlace(window.location.search) !== null))
+    ) {
+      return;
+    }
 
     const clientId = process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID;
     if (!clientIdConfigurado(clientId)) return;
@@ -1602,6 +1739,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       // se conectaba a nada y la sesión caducaba en silencio.
       alPedirEntrada: () => vigiaRef.current?.sesionPerdida(),
       alRecibirCredencial: (credencial) => {
+        // Si una navegación SPA llevó a `/invitacion`, esa pantalla procesa la
+        // credencial de forma exclusiva para evitar doble `signIn`.
+        if (typeof window !== 'undefined' && window.location.pathname.startsWith('/invitacion')) {
+          return;
+        }
         const perfil = decodeGoogleToken(credencial);
         if (!perfil) return;
 
@@ -1664,12 +1806,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
        * que lo verifica en cada petición.
        */
 
-      // Establecer usuario activo en LocalStorage (Sheets path)
+      // Mantener usuario activo solo en memoria (cero PII en localStorage)
+      generacionContextoRef.current += 1;
+      cargaAlEntrarRef.current?.reiniciar();
+      setMiAccesoRemoto(null);
       setActiveUser(realUser);
-      
-      const userKey = realUser.googleId || realUser.email;
-      const savedState = loadAppState(userKey);
-      
+      refrescarEstadoGrupos(realUser.googleId);
+      sesionDeLaAplicacion.sincronizarContexto();
+
+      const savedState = loadAppState(realUser.googleId);
+
       if (savedState) {
         setUser(realUser);
         setMembers(savedState.members || []);
@@ -1686,17 +1832,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setMedicalOrders(savedState.medicalOrders || []);
         setMedicationPrescriptions(savedState.medicationPrescriptions || []);
         setMedicationDoseReminders(savedState.medicationDoseReminders || []);
-          // Bloque D · Mascotas.
-          setPets(savedState.pets || []);
-          setPetWeights(savedState.petWeights || []);
-          setPetVaccines(savedState.petVaccines || []);
-          setPetHistory(savedState.petHistory || []);
-          setPetModules(normalizarModulos(savedState.petModules));
+        // Bloque D · Mascotas.
+        setPets(savedState.pets || []);
+        setPetWeights(savedState.petWeights || []);
+        setPetVaccines(savedState.petVaccines || []);
+        setPetHistory(savedState.petHistory || []);
+        setPetModules(normalizarModulos(savedState.petModules));
         setDriveSyncEnabled(savedState.driveSyncEnabled !== undefined ? savedState.driveSyncEnabled : true);
         setCalendarSyncEnabled(savedState.calendarSyncEnabled !== undefined ? savedState.calendarSyncEnabled : true);
         setSimulatedRole(savedState.simulatedRole || null);
         setSimulatedEmail(savedState.simulatedEmail || null);
-        
+
         // Gmail Import Loading
         const defaultSources: AppointmentEmailSource[] = [
           {
@@ -1760,7 +1906,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setAppointmentCandidates([]);
         setSyncInitStatus('idle');
         setSyncInitMessage(null);
-        
+
         // Registrar auditoría inicial
         const newEvent: MedicalHistoryEvent = {
           id: `hist-${Date.now()}`,
@@ -1785,15 +1931,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       // Sesión Demo
       setActiveUser('demo');
       const savedState = loadAppState('demo');
-      
+
       const fallbackUser: UserAccount = {
         ...mockUser,
         provider: 'mock',
         loggedAt: new Date().toISOString()
       };
-      
+
       setUser(fallbackUser);
-      
+
       if (savedState) {
         setMembers(savedState.members || []);
         setHealthProfiles(savedState.healthProfiles || {});
@@ -1809,12 +1955,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setMedicalOrders(savedState.medicalOrders || []);
         setMedicationPrescriptions(savedState.medicationPrescriptions || []);
         setMedicationDoseReminders(savedState.medicationDoseReminders || []);
-          // Bloque D · Mascotas.
-          setPets(savedState.pets || []);
-          setPetWeights(savedState.petWeights || []);
-          setPetVaccines(savedState.petVaccines || []);
-          setPetHistory(savedState.petHistory || []);
-          setPetModules(normalizarModulos(savedState.petModules));
+        // Bloque D · Mascotas.
+        setPets(savedState.pets || []);
+        setPetWeights(savedState.petWeights || []);
+        setPetVaccines(savedState.petVaccines || []);
+        setPetHistory(savedState.petHistory || []);
+        setPetModules(normalizarModulos(savedState.petModules));
         setDriveSyncEnabled(savedState.driveSyncEnabled !== undefined ? savedState.driveSyncEnabled : true);
         setCalendarSyncEnabled(savedState.calendarSyncEnabled !== undefined ? savedState.calendarSyncEnabled : true);
         setSimulatedRole(savedState.simulatedRole !== undefined ? savedState.simulatedRole : null);
@@ -1840,7 +1986,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       } else {
         const sanitizedMockMembers = mockMembers.map(m => ({ ...m, status: 'ACTIVE' as const }));
         const sanitizedMockAppointments = mockAppointments.map(a => ({ ...a, retentionStatus: 'ACTIVE' as const }));
-        
+
         setMembers(sanitizedMockMembers);
         setHealthProfiles(mockHealthProfiles);
         setAppointments(sanitizedMockAppointments);
@@ -1874,7 +2020,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setAppointmentCandidates([]);
       }
     }
-    
+
     setIsLoading(false);
   };
 
@@ -1910,10 +2056,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setFamilyId(null);
     setCurrentUserFamilyAccess(null);
     // ─────────────────────────────────────────────────────────────────────────
-    // Limpiar tokens en memoria (seguridad)
-    invalidateAllTokens();
+    // Liberar URLs blob temporales de documentos abiertos en memoria
+    generacionContextoRef.current += 1;
+    cerrarVisorDocumento();
 
     setActiveUser(null);
+    setGruposFamiliares([]);
+    setGrupoActivo(null);
     setUser(null);
     setMembers([]);
     setHealthProfiles({});
@@ -2140,21 +2289,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         (update: DataUpdate) => {
           if (cancelled) return;
           switch (update.type) {
-            case 'members':               setMembers(update.data);                     break;
-            case 'healthProfiles':        setHealthProfiles(update.data);              break;
-            case 'appointments':          setAppointments(update.data);                break;
-            case 'checkups':              setCheckups(update.data);                    break;
-            case 'vaccines':              setVaccines(update.data);                    break;
-            case 'exams':                 setExams(update.data);                       break;
-            case 'documents':             setDocuments(update.data);                   break;
-            case 'history':               setHistory(update.data);                     break;
-            case 'reminders':             setReminders(update.data);                   break;
-            case 'tasks':                 setTasks(update.data);                       break;
-            case 'medicalOrders':         setMedicalOrders(update.data);               break;
-            case 'medications':           setMedicationPrescriptions(update.data);     break;
-            case 'doseReminders':         setMedicationDoseReminders(update.data);     break;
-            case 'gmailSources':          setEmailSources(update.data);                break;
-            case 'appointmentCandidates': setAppointmentCandidates(update.data);       break;
+            case 'members': setMembers(update.data); break;
+            case 'healthProfiles': setHealthProfiles(update.data); break;
+            case 'appointments': setAppointments(update.data); break;
+            case 'checkups': setCheckups(update.data); break;
+            case 'vaccines': setVaccines(update.data); break;
+            case 'exams': setExams(update.data); break;
+            case 'documents': setDocuments(update.data); break;
+            case 'history': setHistory(update.data); break;
+            case 'reminders': setReminders(update.data); break;
+            case 'tasks': setTasks(update.data); break;
+            case 'medicalOrders': setMedicalOrders(update.data); break;
+            case 'medications': setMedicationPrescriptions(update.data); break;
+            case 'doseReminders': setMedicationDoseReminders(update.data); break;
+            case 'gmailSources': setEmailSources(update.data); break;
+            case 'appointmentCandidates': setAppointmentCandidates(update.data); break;
             case 'settings':
               if (update.data) {
                 if (update.data.gmailOnlyFutureAppointments !== undefined) setGmailOnlyFutureAppointments(update.data.gmailOnlyFutureAppointments);
@@ -2197,7 +2346,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         firebaseInvitationsUnsubRef.current = null;
       }
     };
-  }, [familyId, user, currentUserFamilyAccess, purgaDiferidaPendiente, sessionLocked]);  
+  }, [familyId, user, currentUserFamilyAccess, purgaDiferidaPendiente, sessionLocked]);
 
   // ── G4 · aquí se observaban los accesos del usuario en Firestore ───────────
   useEffect(() => {
@@ -2358,6 +2507,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     (fn: (repo: Awaited<ReturnType<typeof getDataRepository>>, ctx: RepositoryContext) => Promise<void>) => {
       // A6-F3 · Guarda estructural del modo demostración.
       if (origenDatosRef.current === 'DEMO') return;
+      // Fase 4 · Bloqueo preventivo para rol `LECTOR` (solo lectura).
+      if (miAccesoRemotoRef.current?.rol === 'LECTOR') {
+        avisar('Tu cuenta está en modo consulta (solo lectura) y no puede modificar el expediente.');
+        return;
+      }
 
       // La instantánea se toma ANTES de nada: es a lo que se vuelve si el
       // router rechaza el cambio.
@@ -2396,17 +2550,20 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
         const cola = colaRef.current;
         if (!cola) return;
-        // Bloque I · de quién es el cambio: la cuenta que está dentro. Se
-        // guarda su huella, nunca el identificador. Sin cuenta conocida el
-        // lote queda sin dueño: retenido, nunca enviado con otra credencial.
+        // Fase 3 · cada lote lleva la pareja `(huellaCuenta, huellaBackend)`
+        // para que jamás pueda despacharse contra otra cuenta ni otra familia.
         let cuenta: string | null = null;
+        let backend: string | null = null;
         try {
           const sub = user?.googleId || sujetoDe(await sesionDeLaAplicacion.idToken());
-          cuenta = sub ? await huellaCuenta(cola.sal, sub) : null;
+          const urlActual = sesionBackend().url();
+          if (sub) cuenta = await huellaCuenta(cola.sal, sub);
+          if (urlActual) backend = await huellaBackend(cola.sal, urlActual);
         } catch {
           cuenta = null;
+          backend = null;
         }
-        const encolado = cola.encolar(lote, cuenta);
+        const encolado = cola.encolar(lote, cuenta, backend);
         if (!encolado) return;
         setPendingSyncCount(cola.longitud);
         pendingSyncCountRef.current = cola.longitud;
@@ -2445,6 +2602,38 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return resultado;
   }, [user, familyId]);
 
+  const invitarConEnlace = useCallback(async (
+    email: string,
+    role: FamilyRole,
+    alcance: OpcionesAlcanceAcceso,
+  ): Promise<ResultadoCreacionInvitacion> => {
+    const repo = await getDataRepository();
+    const ctx = { uid: user?.googleId ?? user?.id ?? '', email: user?.email ?? '', familyId };
+    let resultado: ResultadoCreacionInvitacion;
+    if (repo.invitarConEnlace) {
+      resultado = await repo.invitarConEnlace(ctx, email, role, alcance);
+    } else {
+      const correo = await repo.createInvitation(ctx, email, alcance.pacientes, role);
+      resultado = { email: correo, enlace: null, correoEnviado: true, expiraEn: 7 };
+    }
+    void refrescarInvitacionesRef.current();
+    return resultado;
+  }, [user, familyId]);
+
+  const cambiarRolAcceso = useCallback(async (
+    email: string,
+    role: FamilyRole,
+    alcance: OpcionesAlcanceAcceso,
+  ): Promise<void> => {
+    const repo = await getDataRepository();
+    if (!repo.cambiarRolAcceso) {
+      throw Object.assign(new Error('cambiarRol no soportado'), { codigo: 'ACCION_DESCONOCIDA' });
+    }
+    const ctx = { uid: user?.googleId ?? user?.id ?? '', email: user?.email ?? '', familyId };
+    await repo.cambiarRolAcceso(ctx, email, role, alcance);
+    void refrescarInvitacionesRef.current();
+  }, [user, familyId]);
+
   /** Bloque L · relee de `ACCESO` las invitaciones y accesos (solo el backend de la hoja). */
   const refrescarInvitaciones = useCallback(async (): Promise<void> => {
     const repo = await getDataRepository();
@@ -2470,10 +2659,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const repo = await getDataRepository();
       const ctx = { uid: user?.googleId ?? user?.id ?? '', email: user?.email ?? '', familyId: null };
       await repo.acceptInvitation(ctx, targetFamilyId, invitationId);
-      
+
       // Update context familyId to the new familyId!
       setFamilyId(targetFamilyId);
-      
+
       // Reload everything
       const data = await repo.loadAll({
         uid: user?.googleId ?? user?.id ?? '',
@@ -2497,7 +2686,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setMedicationDoseReminders(data.doseReminders);
       setEmailSources(data.gmailSources);
       setAppointmentCandidates(data.appointmentCandidates);
-      
+
       // Clear pending invitations since we accepted one
       setPendingInvitations([]);
     } catch (err) {
@@ -2523,9 +2712,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const repo = await getDataRepository();
       const ctx = { uid: user?.googleId ?? user?.id ?? '', email: user?.email ?? '', familyId: null };
       const newFid = await repo.createFamily(ctx, name);
-      
+
       setFamilyId(newFid);
-      
+
       // Clear state
       setMembers([]);
       setHealthProfiles({});
@@ -2541,7 +2730,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setMedicalOrders([]);
       setMedicationPrescriptions([]);
       setMedicationDoseReminders([]);
-      
+
       // Load all
       const data = await repo.loadAll({
         uid: user?.googleId ?? user?.id ?? '',
@@ -2646,9 +2835,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     let newEvent: MedicalHistoryEvent | null = null;
     setMembers((prev) => prev.map((m) => {
       if (m.id === id) {
-        const permissionsChanged = JSON.stringify(m.permissions) !== JSON.stringify(updatedFields.permissions) || 
-          m.email !== updatedFields.email || 
-          m.canAccessPortal !== updatedFields.canAccessPortal || 
+        const permissionsChanged = JSON.stringify(m.permissions) !== JSON.stringify(updatedFields.permissions) ||
+          m.email !== updatedFields.email ||
+          m.canAccessPortal !== updatedFields.canAccessPortal ||
           m.permissionStatus !== updatedFields.permissionStatus;
 
         if (permissionsChanged) {
@@ -2748,14 +2937,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const memberReminders = reminders.filter(r => r.memberId === id);
     const memberTasks = tasks.filter(t => t.memberId === id);
 
-    const hasAnyHistory = 
-      memberAppointments.length > 0 || 
-      memberCheckups.length > 0 || 
-      memberVaccines.length > 0 || 
-      memberExams.length > 0 || 
-      memberDocuments.length > 0 || 
-      memberHistory.length > 0 || 
-      memberReminders.length > 0 || 
+    const hasAnyHistory =
+      memberAppointments.length > 0 ||
+      memberCheckups.length > 0 ||
+      memberVaccines.length > 0 ||
+      memberExams.length > 0 ||
+      memberDocuments.length > 0 ||
+      memberHistory.length > 0 ||
+      memberReminders.length > 0 ||
       memberTasks.length > 0;
 
     const targetMember = members.find(m => m.id === id);
@@ -2772,7 +2961,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         createdAt: new Date().toISOString()
       };
       setHistory(prev => [newEvent, ...prev]);
-      return false; 
+      return false;
     }
 
     setMembers((prev) => prev.map((m) => {
@@ -2787,7 +2976,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
       return m;
     }));
-    
+
     const adminMember = members.find(m => m.relationship === 'SELF') || members[0];
     let newEvent: MedicalHistoryEvent | null = null;
     if (adminMember) {
@@ -2809,15 +2998,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         await repo.saveHistoryEvent(ctx, newEvent);
       }
     });
-    return true; 
+    return true;
   };
 
   const inactivateMember = (memberId: string) => {
     let updatedMember: FamilyMember | null = null;
     setMembers(prev => prev.map(m => {
       if (m.id === memberId) {
-        updatedMember = { 
-          ...m, 
+        updatedMember = {
+          ...m,
           status: 'INACTIVE',
           updatedAt: new Date().toISOString(),
           syncStatus: 'PENDING_SYNC'
@@ -2826,7 +3015,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
       return m;
     }));
-    
+
     const newEvent: MedicalHistoryEvent = {
       id: `hist-${Date.now()}`,
       memberId: memberId,
@@ -2850,8 +3039,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     let updatedMember: FamilyMember | null = null;
     setMembers(prev => prev.map(m => {
       if (m.id === memberId) {
-        updatedMember = { 
-          ...m, 
+        updatedMember = {
+          ...m,
           status: 'ACTIVE',
           updatedAt: new Date().toISOString(),
           syncStatus: 'PENDING_SYNC'
@@ -2860,7 +3049,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
       return m;
     }));
-    
+
     const newEvent: MedicalHistoryEvent = {
       id: `hist-${Date.now()}`,
       memberId: memberId,
@@ -2883,22 +3072,22 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const runAppointmentRetentionCleanup = () => {
     const now = new Date();
     let updatedCount = 0;
-    
+
     setAppointments(prev => prev.map(appt => {
       if (appt.retentionStatus === 'PURGED') return appt;
-      
+
       const scheduledDate = new Date(appt.scheduledAt);
       if (isNaN(scheduledDate.getTime())) return appt;
-      
+
       // No depurar citas futuras
       if (scheduledDate.getTime() > now.getTime()) return appt;
-      
+
       // No depurar citas creadas recientemente (menos de 30 días)
       const createdTime = appt.createdAt ? new Date(appt.createdAt).getTime() : 0;
       if (!isNaN(createdTime) && (now.getTime() - createdTime) < 30 * 24 * 60 * 60 * 1000) {
         return appt;
       }
-      
+
       if (appt.status === 'COMPLETED') {
         const completedDate = appt.completedAt ? new Date(appt.completedAt) : scheduledDate;
         if (isNaN(completedDate.getTime())) return appt;
@@ -2984,7 +3173,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const addAppointment = (appt: Omit<MedicalAppointment, 'id' | 'documentIds'>) => {
     const newId = `appt-${Date.now()}`;
     const nowIso = new Date().toISOString();
-    
+
     let date = '';
     let time = '';
     if (appt.scheduledAt && appt.scheduledAt.includes('T')) {
@@ -3057,7 +3246,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setAppointments((prev) => prev.map((a) => {
       if (a.id === id) {
         const completedAt = status === 'COMPLETED' ? new Date().toISOString() : a.completedAt;
-        
+
         if (status === 'COMPLETED' && a.status !== 'COMPLETED') {
           newHistoryEvent = {
             id: `hist-${Date.now()}`,
@@ -3076,7 +3265,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
       return a;
     }));
-    
+
     if (status === 'COMPLETED') {
       setReminders((prev) => prev.map((r) => {
         if (r.relatedEventId === id) {
@@ -3154,7 +3343,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       memberId: vac.memberId,
       eventType: 'VACCINE',
       title: `Vacuna: ${vac.vaccineName}`,
-      description: vac.status === 'COMPLETED' 
+      description: vac.status === 'COMPLETED'
         ? `Dosis ${vac.doseNumber} aplicada en ${vac.institution || 'Centro de Salud'}.`
         : `Dosis ${vac.doseNumber} programada.`,
       eventDate: vac.dateApplied,
@@ -3173,7 +3362,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   };
 
   const addExam = (
-    exam: Omit<MedicalExam, 'id' | 'documentIds'>, 
+    exam: Omit<MedicalExam, 'id' | 'documentIds'>,
     results: Omit<ExamResult, 'id' | 'examId' | 'recordedAt'>[],
     opciones: { sinHistorial?: boolean } = {},
   ) => {
@@ -3219,188 +3408,154 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   };
 
   const connectDrive = async (): Promise<string | null> => {
-    // A6-F3 · Guarda estructural del modo demostración.
     if (origenDatosRef.current === 'DEMO') return null;
-    const clientId = GOOGLE_CLIENT_ID;
-    if (!clientId) {
-      setDriveStatus('error');
-      setDriveError('NEXT_PUBLIC_GOOGLE_CLIENT_ID no configurada.');
-      return null;
-    }
-
-    setDriveStatus('authorizing');
-    setDriveError(null);
-    try {
-      // Usar TokenManager: primero intenta caché en memoria, luego popup
-      const token = await ensureDriveToken(clientId, false);
-      setDriveAccessToken(token);
-      setDriveStatus('connected');
-      setLastDriveAuthTime(new Date().toISOString());
-      return token;
-    } catch (err: any) {
-      const errCode = err?.error || err?.message || 'auth_error';
-      setDriveStatus('error');
-      setDriveError(errCode === 'access_denied' ? 'Acceso denegado. Verifica que tu correo esté autorizado como tester.' : (errCode || 'El usuario canceló o falló la autorización'));
-      return null;
-    }
+    const activa = sesionBackend().url() !== null;
+    setDriveStatus(activa ? 'connected' : 'disconnected');
+    setDriveError(activa ? null : 'Conecta primero la hoja familiar en Ajustes.');
+    return null;
   };
 
   const connectCalendar = async (): Promise<string | null> => {
-    // A6-F3 · Guarda estructural del modo demostración.
     if (origenDatosRef.current === 'DEMO') return null;
-    const clientId = GOOGLE_CLIENT_ID;
-    if (!clientId) {
-      setCalendarStatus('error');
-      setCalendarError('NEXT_PUBLIC_GOOGLE_CLIENT_ID no configurada.');
-      return null;
-    }
-
-    setCalendarStatus('authorizing');
-    setCalendarError(null);
-    try {
-      // Usar TokenManager: intenta caché en memoria primero, luego popup (silent = false)
-      const token = await ensureCalendarToken(clientId, false);
-      setCalendarAccessToken(token);
-      setCalendarStatus('connected');
-      setLastCalendarAuthTime(new Date().toISOString());
-      return token;
-    } catch (err: any) {
-      const errCode = err?.error || err?.message || 'auth_error';
-      setCalendarStatus('error');
-      setCalendarError(errCode === 'access_denied' ? 'Acceso denegado. Verifica que tu correo esté autorizado como tester.' : (errCode || 'El usuario canceló o falló la autorización'));
-      return null;
-    }
+    const activa = sesionBackend().url() !== null;
+    setCalendarStatus(activa ? 'connected' : 'disconnected');
+    setCalendarError(activa ? null : 'Conecta primero la hoja familiar en Ajustes.');
+    return null;
   };
 
   const syncAppointmentToCalendar = async (apptId: string, customAppt?: MedicalAppointment, forcePopup = false) => {
     // A6-F3 · Guarda estructural del modo demostración.
     if (origenDatosRef.current === 'DEMO') return;
-    const appt = customAppt || appointments.find((a) => a.id === apptId);
+    const appt = customAppt || appointmentsRef.current.find((a) => a.id === apptId);
     if (!appt) return;
 
-    const member = members.find((m) => m.id === appt.memberId);
+    const member = membersRef.current.find((m) => m.id === appt.memberId);
     const memberName = member ? member.fullName : 'Familiar';
 
-    const clientId = GOOGLE_CLIENT_ID;
-    if (!clientId) {
+    setCalendarStatus('sincronizando');
+    setCalendarError(null);
+
+    const resultado = await sincronizarCitaCalendarioBackend(appt, memberName);
+    if (resultado.sincronizado && resultado.eventoId) {
+      const ahoraIso = new Date().toISOString();
+      let citaActualizada: MedicalAppointment | null = null;
       setAppointments((prev) =>
-        prev.map((a) =>
-          a.id === apptId
-            ? {
-                ...a,
-                calendarSyncStatus: 'SYNC_ERROR',
-                calendarError: 'Google Client ID no configurado.'
-              }
-            : a
-        )
+        prev.map((a) => {
+          if (a.id !== apptId) return a;
+          citaActualizada = {
+            ...a,
+            googleCalendarEventId: resultado.eventoId,
+            googleCalendarHtmlLink: resultado.enlaceHtml || a.googleCalendarHtmlLink,
+            calendarSyncStatus: 'SYNCED',
+            calendarSyncedAt: ahoraIso,
+            calendarError: null,
+            reminderPolicy: 'popup-1440,popup-180',
+            updatedAt: ahoraIso,
+          };
+          return citaActualizada;
+        }),
       );
+      setCalendarStatus('sincronizado');
+      if (citaActualizada) {
+        const paraGuardar = citaActualizada;
+        persistirPorMutacion(async (repo, ctx) => {
+          await repo.saveAppointment(ctx, paraGuardar);
+        });
+      }
       return;
     }
 
-    setCalendarStatus('connecting');
-    setCalendarError(null);
+    // No bloqueante: la cita clínica permanece intacta y cualquiera puede usar
+    // el enlace universal «Añadir a mi Google Calendar».
+    setCalendarStatus('disconnected');
+    setCalendarError(resultado.aviso);
     setAppointments((prev) =>
       prev.map((a) =>
-        a.id === apptId ? { ...a, calendarSyncStatus: 'PENDING_SYNC' } : a
-      )
+        a.id === apptId
+          ? {
+            ...a,
+            calendarSyncStatus: 'LOCAL_ONLY',
+            calendarError: resultado.aviso,
+          }
+          : a,
+      ),
     );
-
-    // Usar TokenManager: reusar token en memoria si está vigente
-    // Intentar obtener el token de forma silenciosa primero si forcePopup es false
-    let token = calendarAccessToken;
-    if (!token) {
-      try {
-        token = await ensureCalendarToken(clientId, !forcePopup);
-        setCalendarAccessToken(token);
-        setLastCalendarAuthTime(new Date().toISOString());
-      } catch (_) {
-        token = null;
-      }
-    }
-
-    if (token) {
-      try {
-        setCalendarStatus('sincronizando');
-        const result = await createCalendarEvent(token, appt, memberName);
-
-        setAppointments((prev) =>
-          prev.map((a) =>
-            a.id === apptId
-              ? {
-                  ...a,
-                  googleCalendarEventId: result.eventId,
-                  googleCalendarHtmlLink: result.htmlLink,
-                  calendarSyncStatus: 'SYNCED',
-                  calendarSyncedAt: new Date().toISOString(),
-                  calendarError: null,
-                  reminderPolicy: 'popup-1440,popup-180'
-                }
-              : a
-          )
-        );
-        setCalendarStatus('sincronizado');
-      } catch (err: any) {
-        console.error('Error sincronizando cita con Google Calendar:', err.message || err);
-        setCalendarStatus('error');
-        setCalendarError(err.message || 'Error de sincronización');
-        setAppointments((prev) =>
-          prev.map((a) =>
-            a.id === apptId
-              ? {
-                  ...a,
-                  calendarSyncStatus: 'SYNC_ERROR',
-                  calendarError: err.message || 'Error al crear evento en Google Calendar.'
-                }
-              : a
-          )
-        );
-      }
-    } else {
-      if (!forcePopup) {
-        // En background no lanzamos popup molesto que bloquee el navegador,
-        // simplemente dejamos en PENDING_CALENDAR_SYNC.
-        setCalendarStatus('disconnected');
-        setAppointments((prev) =>
-          prev.map((a) =>
-            a.id === apptId
-              ? {
-                  ...a,
-                  calendarSyncStatus: 'PENDING_CALENDAR_SYNC',
-                  calendarError: 'Requiere autorización de Google Calendar. Haz clic en Reintentar.'
-                }
-              : a
-          )
-        );
-      } else {
-        setCalendarStatus('error');
-        setCalendarError('Permiso de Google Calendar denegado.');
-        setAppointments((prev) =>
-          prev.map((a) =>
-            a.id === apptId
-              ? {
-                  ...a,
-                  calendarSyncStatus: 'SYNC_ERROR',
-                  calendarError: 'Permiso de Google Calendar denegado.'
-                }
-              : a
-          )
-        );
-      }
+    if (forcePopup && resultado.aviso) {
+      avisar(resultado.aviso);
     }
   };
 
+  const abrirDocumento = useCallback(
+    async (doc: ClinicalDocument): Promise<void> => {
+      gestorBlobRef.current?.revocarTodas();
+      if (origenDatosRef.current === 'DEMO') {
+        avisar('En modo demostración los documentos son ejemplos ilustrativos sin archivo real en la nube.');
+        return;
+      }
+
+      if (doc.driveFileId && doc.driveFileId.trim().length > 0) {
+        setVisorDoc({
+          doc,
+          fase: 'cargando',
+          blobUrl: null,
+          bytes: null,
+          mime: null,
+          nombreArchivo: doc.fileName,
+          mensajeError: null,
+        });
+        try {
+          const descargado = await descargarDocumentoProxy(doc);
+          const blobUrl = obtenerGestorBlob().crear(descargado.bytes, descargado.mime);
+          setVisorDoc({
+            doc,
+            fase: 'listo',
+            blobUrl,
+            bytes: descargado.bytes,
+            mime: descargado.mime,
+            nombreArchivo: descargado.nombreArchivo,
+            mensajeError: null,
+          });
+        } catch (err) {
+          setVisorDoc({
+            doc,
+            fase: 'error',
+            blobUrl: null,
+            bytes: null,
+            mime: null,
+            nombreArchivo: doc.fileName,
+            mensajeError: mensajeErrorDocumentoProxy(err),
+          });
+        }
+        return;
+      }
+
+      if (esUrlDriveHistoricaSegura(doc.driveUrl)) {
+        setVisorDoc({
+          doc,
+          fase: 'error',
+          blobUrl: null,
+          bytes: null,
+          mime: null,
+          nombreArchivo: doc.fileName,
+          mensajeError:
+            'Este documento pertenece al esquema anterior y no tiene archivo transferible por el visor integrado.',
+        });
+        return;
+      }
+
+      avisar('Este registro solo conserva los datos descriptivos y no tiene un archivo adjunto disponible.');
+    },
+    [avisar, obtenerGestorBlob],
+  );
+
   const uploadDocument = async (
-    memberId: string, 
+    memberId: string,
     doc: { fileName: string; fileType: string; description?: string },
-    file?: File
+    file?: File,
   ) => {
     // A6-F3 · Guarda estructural del modo demostración.
     if (origenDatosRef.current === 'DEMO') return '';
-    const member = members.find((m) => m.id === memberId);
-    // Bloque O · una mascota tiene su propia carpeta y no escribe en el
-    // historial humano (su HISTORIAL es veterinario).
     const mascotaDoc = pets.find((p) => p.id === memberId);
-    const memberName = member ? member.fullName : mascotaDoc ? `Mascota ${mascotaDoc.nombre}` : 'Miembro';
     const categoryName = ({
       PRESCRIPTION: 'Fórmula Médica',
       LAB_RESULT: 'Resultado de Laboratorio',
@@ -3408,101 +3563,92 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       CERTIFICATE: 'Certificado Clínico',
       PDF: 'Archivo PDF General',
       IMAGE: 'Imagen Médica',
-      OTHER: 'Otro'
+      OTHER: 'Otro',
     } as Record<string, string>)[doc.fileType] || 'Otro';
-    const year = new Date().getFullYear().toString();
 
-    const clientId = process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID;
-    if (driveSyncEnabled && clientId && file) {
-      setDriveStatus('connecting');
+    const docIdBase = `doc-${Date.now()}`;
+
+    if (driveSyncEnabled && file) {
+      setDriveStatus('subiendo');
       setDriveError(null);
-      // Usar TokenManager: reusar token en memoria si está vigente
-      let token = driveAccessToken;
-      if (!token) {
-        try {
-          token = await ensureDriveToken(clientId, false);
-          setDriveAccessToken(token);
-          setLastDriveAuthTime(new Date().toISOString());
-          setDriveStatus('connected');
-        } catch (_) {
-          token = await connectDrive();
-        }
-      }
+      try {
+        const resultado = await subirDocumentoProxy(file, {
+          idDocumento: docIdBase,
+          pacienteId: memberId,
+          nombreArchivo: doc.fileName || file.name,
+          tipoDocumento: doc.fileType,
+          notas: doc.description,
+          categoriaClinica: categoryName,
+        });
 
-      if (token) {
-        try {
-          setDriveStatus('subiendo');
-          const folderId = await resolveDrivePath(token, memberName, categoryName, year);
-          const result = await uploadFile(token, file, folderId);
-          
-          const docId = `doc-${Date.now()}`;
-          const newDoc: ClinicalDocument = {
-            id: docId,
-            memberId,
-            documentType: doc.fileType as any || 'PDF',
-            fileName: result.name || doc.fileName,
-            driveFileId: result.fileId,
-            driveUrl: result.webViewLink || 'https://drive.google.com/drive',
-            uploadedAt: result.createdTime || new Date().toISOString(),
-            syncStatus: 'SYNCED',
-            description: doc.description || null,
-            fileSize: result.size,
-            mimeType: result.mimeType,
-            clinicalCategory: categoryName
-          };
-          
-          setDocuments((prev) => [...prev, newDoc]);
-          setDriveStatus('subido');
+        const newDoc: ClinicalDocument = {
+          id: resultado.idDocumento,
+          memberId,
+          documentType: (doc.fileType as ClinicalDocument['documentType']) || 'PDF',
+          fileName: resultado.nombreArchivo,
+          driveFileId: resultado.archivoDriveId,
+          // Vacío en documentos nuevos: se abren por proxy GAS y su revocación
+          // en `ACCESO` surte efecto inmediato sin permisos sueltos en Drive.
+          driveUrl: '',
+          uploadedAt: resultado.creadoEn,
+          syncStatus: 'SYNCED',
+          description: doc.description || null,
+          fileSize: resultado.tamanoBytes,
+          mimeType: resultado.mime,
+          clinicalCategory: categoryName,
+        };
 
+        setDocuments((prev) => [...prev, newDoc]);
+        setDriveStatus('subido');
+
+        if (!mascotaDoc) {
           const newEvent: MedicalHistoryEvent = {
             id: `hist-${Date.now()}`,
             memberId,
             eventType: 'DOCUMENT',
             title: `Documento cargado: ${newDoc.fileName}`,
-            description: doc.description || `Documento clínico cargado exitosamente a Drive en la carpeta ${categoryName}/${year}.`,
+            description:
+              doc.description ||
+              `Documento clínico resguardado de forma privada en el expediente (${categoryName}).`,
             eventDate: new Date().toISOString().split('T')[0],
-            relatedEntityId: docId,
-            createdAt: new Date().toISOString()
+            relatedEntityId: newDoc.id,
+            createdAt: new Date().toISOString(),
           };
-          if (!mascotaDoc) setHistory((prev) => [newEvent, ...prev]);
-
+          setHistory((prev) => [newEvent, ...prev]);
           persistirPorMutacion(async (repo, ctx) => {
-            await repo.saveDocument(ctx, newDoc);
-            if (!mascotaDoc) await repo.saveHistoryEvent(ctx, newEvent);
+            await repo.saveHistoryEvent(ctx, newEvent);
           });
-
-          return docId;
-        } catch (uploadErr: any) {
-          console.error('Error subiendo archivo a Google Drive:', uploadErr.message || uploadErr);
-          setDriveStatus('error');
-          setDriveError(uploadErr.message || 'Error de subida');
         }
-      } else {
+
+        return newDoc.id;
+      } catch (uploadErr) {
+        const mensaje = mensajeErrorDocumentoProxy(uploadErr);
+        console.error('[AppContext] No se pudo subir el documento por el proxy familiar:', mensaje);
         setDriveStatus('error');
-        setDriveError('Permiso de Google Drive denegado.');
+        setDriveError(mensaje);
+        avisar(mensaje);
+        return '';
       }
     }
 
-    // Bloque L · Sin Drive no hay archivo: se guarda la ficha del documento
-    // (nombre, tipo, notas) y se dice en voz alta. Antes se inventaba un
-    // `mock-drive-…` que la hoja guardaba como si el archivo existiera.
-    if (file) {
-      avisar('El archivo no se pudo subir a Google Drive. Se guardó la ficha del documento sin el archivo: vuelve a adjuntarlo cuando Drive esté disponible.');
-    }
-    const docId = `doc-${Date.now()}`;
+    // Sin archivo adjunto o con respaldo en nube desactivado: se registra solo la ficha.
     const newDoc: ClinicalDocument = {
-      id: docId,
+      id: docIdBase,
       memberId,
-      documentType: doc.fileType as any || 'PDF',
-      fileName: file ? file.name : (doc.fileName.endsWith('.pdf') || doc.fileName.endsWith('.png') || doc.fileName.endsWith('.jpg') ? doc.fileName : `${doc.fileName}.pdf`),
+      documentType: (doc.fileType as ClinicalDocument['documentType']) || 'PDF',
+      fileName: file
+        ? file.name
+        : /\.(?:pdf|png|jpe?g|webp)$/i.test(doc.fileName)
+          ? doc.fileName
+          : `${doc.fileName}.pdf`,
       driveFileId: '',
       driveUrl: '',
       uploadedAt: new Date().toISOString(),
-      syncStatus: driveSyncEnabled ? 'SYNC_ERROR' : 'LOCAL_ONLY',
+      syncStatus: 'LOCAL_ONLY',
       description: doc.description || null,
-      fileSize: file ? file.size : 1024 * 500,
+      fileSize: file ? file.size : undefined,
       mimeType: file ? file.type : 'application/pdf',
-      clinicalCategory: categoryName
+      clinicalCategory: categoryName,
     };
     setDocuments((prev) => [...prev, newDoc]);
 
@@ -3510,11 +3656,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       id: `hist-${Date.now()}`,
       memberId,
       eventType: 'DOCUMENT',
-      title: `Documento guardado: ${newDoc.fileName}`,
-      description: doc.description || `Guardado localmente. Respaldo en Drive no disponible.`,
+      title: `Ficha de documento registrada: ${newDoc.fileName}`,
+      description: doc.description || 'Ficha registrada sin archivo adjunto en la nube.',
       eventDate: new Date().toISOString().split('T')[0],
-      relatedEntityId: docId,
-      createdAt: new Date().toISOString()
+      relatedEntityId: docIdBase,
+      createdAt: new Date().toISOString(),
     };
     if (!mascotaDoc) setHistory((prev) => [newEvent, ...prev]);
 
@@ -3523,14 +3669,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (!mascotaDoc) await repo.saveHistoryEvent(ctx, newEvent);
     });
 
-    return docId;
+    return docIdBase;
   };
 
   const deleteDocument = (id: string) => {
+    const docObjetivo = documentsRef.current.find((d) => d.id === id);
     setDocuments((prev) => prev.filter((d) => d.id !== id));
 
     persistirPorMutacion(async (repo, ctx) => {
-      await repo.darDeBajaDocument(ctx, id);
+      await repo.darDeBajaDocument(ctx, id, docObjetivo?.memberId);
     });
   };
 
@@ -3557,7 +3704,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setReminders((prev) => {
       let isMedication = false;
       let newStatus: ReminderStatus = 'PENDING';
-      
+
       const updated = prev.map((r) => {
         if (r.id === id) {
           isMedication = r.reminderType === 'MEDICATION';
@@ -4083,10 +4230,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           updatedAt: nowIso,
           syncStatus: ('PENDING_SYNC') as any
         };
-        
+
         if (fields.status && fields.status !== o.status) {
           newEvent = {
-            id: `hist-${Date.now()}-${Math.floor(Math.random()*1000)}`,
+            id: `hist-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
             memberId: o.memberId,
             eventType: 'MEDICAL_ORDER',
             title: `Orden médica actualizada`,
@@ -4115,6 +4262,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const deleteMedicalOrder = (id: string) => {
     const nowIso = new Date().toISOString();
+    const orderObjetivo = medicalOrdersRef.current.find((o) => o.id === id);
     let deletedOrder: MedicalOrder | null = null;
     setMedicalOrders(prev => prev.map(o => {
       if (o.id === id) {
@@ -4130,7 +4278,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }));
 
     persistirPorMutacion(async (repo, ctx) => {
-      await repo.darDeBajaMedicalOrder(ctx, id);
+      await repo.darDeBajaMedicalOrder(ctx, id, orderObjetivo?.memberId);
     });
   };
 
@@ -4166,7 +4314,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       ownerGoogleId: uid,
       sourceDeviceId: deviceId || null
     };
-    
+
     setAppointments(prev => [...prev, newAppt]);
 
     const newReminder: Reminder = {
@@ -4224,77 +4372,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     });
   };
 
-  const syncMedicationCalendarEvents = async (
-    prescriptionId: string,
-    doses: MedicationDoseReminder[],
-    prescription: MedicationPrescription
-  ) => {
-    const activeDoses = doses.filter(d => !d.deletedAt && d.status === 'PENDING');
-    if (activeDoses.length === 0) return;
-
-    const clientId = process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID;
-    if (!clientId) return;
-
-    const member = members.find(m => m.id === prescription.memberId);
-    const memberName = member ? member.fullName : 'Familiar';
-
-    let token = calendarAccessToken;
-    if (!token) {
-      try {
-        token = await ensureCalendarToken(clientId, false);
-        setCalendarAccessToken(token);
-        setLastCalendarAuthTime(new Date().toISOString());
-      } catch (_) {
-        token = null;
-      }
-    }
-
-    if (!token) return;
-
-    try {
-      setCalendarStatus('sincronizando');
-      const updatedDoses = [...medicationDoseRemindersRef.current];
-      let hasUpdates = false;
-
-      for (const dose of activeDoses) {
-        try {
-          const result = await createMedicationDoseCalendarEvent(
-            token,
-            prescription.name,
-            prescription.dose,
-            dose.scheduledAt,
-            memberName,
-            prescription.instructions
-          );
-
-          const doseIdx = updatedDoses.findIndex(d => d.id === dose.id);
-          if (doseIdx >= 0) {
-            updatedDoses[doseIdx] = {
-              ...updatedDoses[doseIdx],
-              googleCalendarEventId: result.eventId,
-              syncStatus: 'PENDING_SYNC'
-            };
-            hasUpdates = true;
-          }
-        } catch (err) {
-          console.error(`Error syncing dose reminder ${dose.id} to calendar:`, err);
-        }
-      }
-
-      if (hasUpdates) {
-        setMedicationDoseReminders(updatedDoses);
-      }
-      setCalendarStatus('sincronizado');
-    } catch (err) {
-      console.error('Error in syncMedicationCalendarEvents:', err);
-      setCalendarStatus('error');
-    }
-  };
-
   const addMedicationPrescription = (prescription: Omit<MedicationPrescription, 'id' | 'createdAt' | 'updatedAt' | 'syncStatus'>) => {
     const newId = `med-${Date.now()}`;
     const nowIso = new Date().toISOString();
-    const email = user?.email || 'titular@correo.com';
+    const email = user?.email || 'titular@example.invalid';
     const uid = user?.googleId || user?.id || 'unknown';
 
     const newPrescription: MedicationPrescription = {
@@ -4323,7 +4404,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       status: 'PENDING',
       relatedEventId: newId
     }));
-    
+
     setReminders(prev => [...prev, ...globalRemindersToAdd]);
 
     const newHistoryEvent: MedicalHistoryEvent = {
@@ -4337,12 +4418,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       createdAt: nowIso
     };
     setHistory(prev => [newHistoryEvent, ...prev]);
-
-    if (calendarSyncEnabled && generatedDoses.length > 0 && generatedDoses.length <= 20) {
-      setTimeout(() => {
-        syncMedicationCalendarEvents(newId, generatedDoses, newPrescription);
-      }, 200);
-    }
 
     persistirPorMutacion(async (repo, ctx) => {
       await repo.saveMedication(ctx, newPrescription);
@@ -4461,12 +4536,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
     setReminders(prev => prev.filter(r => r.relatedEventId !== id));
 
+    const memberIdPrescripcion =
+      medicationPrescriptionsRef.current.find((p) => p.id === id)?.memberId;
+
     persistirPorMutacion(async (repo, ctx) => {
       if (deletedPrescription) {
-        await repo.darDeBajaMedication(ctx, id);
+        await repo.darDeBajaMedication(ctx, id, deletedPrescription.memberId || memberIdPrescripcion);
       }
       for (const d of deletedDoses) {
-        await repo.darDeBajaDoseReminder(ctx, d.id);
+        await repo.darDeBajaDoseReminder(ctx, d.id, d.memberId || memberIdPrescripcion);
       }
     });
   };
@@ -4475,7 +4553,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const nowIso = new Date().toISOString();
     let updatedDose: MedicationDoseReminder | null = null;
     let updatedReminder: Reminder | null = null;
-    
+
     setMedicationDoseReminders(prev => prev.map(d => {
       if (d.id === reminderId) {
         updatedDose = {
@@ -4518,7 +4596,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const setDriveSync = (enabled: boolean) => {
     setDriveSyncEnabled(enabled);
-    setDocuments((prev) => 
+    setDocuments((prev) =>
       prev.map((d) => ({
         ...d,
         syncStatus: enabled ? 'SYNCED' : 'LOCAL_ONLY'
@@ -4528,7 +4606,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const setCalendarSync = (enabled: boolean) => {
     setCalendarSyncEnabled(enabled);
-    setAppointments((prev) => 
+    setAppointments((prev) =>
       prev.map((a) => ({
         ...a,
         calendarSyncStatus: enabled ? (a.googleCalendarEventId ? 'SYNCED' : 'PENDING_SYNC') : 'LOCAL_ONLY'
@@ -4634,7 +4712,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
 
     // Duplicado por miembro + fecha + hora + médico/especialidad
-    const dupByDateTimeDoctor = appointmentsRef.current.some(a => 
+    const dupByDateTimeDoctor = appointmentsRef.current.some(a =>
       a.memberId === memberId &&
       a.scheduledAt === `${targetDate}T${targetTime}` &&
       (a.doctorName?.toLowerCase() === targetDoctor.toLowerCase() || a.specialty?.toLowerCase() === targetSpecialty.toLowerCase()) &&
@@ -4645,7 +4723,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
 
     // Duplicado por asunto + remitente + fecha del correo
-    const dupBySubjectSenderDate = appointmentsRef.current.some(a => 
+    const dupBySubjectSenderDate = appointmentsRef.current.some(a =>
       a.sourceSubject === targetSubject &&
       a.sourceEmail === targetSender &&
       a.createdAt?.split('T')[0] === targetReceivedAt?.split('T')[0] &&
@@ -4682,7 +4760,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     };
 
     setAppointments(prev => [...prev, newAppointment]);
-    
+
     // Marcar candidato como IMPORTADO
     let updatedCandidate: ImportedEmailAppointmentCandidate | null = null;
     setAppointmentCandidates(prev => prev.map(c => {
@@ -4782,14 +4860,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const clearAllData = () => {
     setIsLoading(true);
     const activeUser = getActiveUser();
-    const userEmailOrId = activeUser && activeUser !== 'demo' ? (activeUser.googleId || activeUser.email) : 'demo';
-    
-    clearAppState(userEmailOrId);
+    const subODemo = activeUser && activeUser !== 'demo' ? activeUser.googleId : 'demo';
+
+    clearAppState(subODemo);
     if (activeUser && activeUser !== 'demo') {
       setActiveUser(null);
       setUser(null);
     }
-    
+
     setMembers([]);
     setHealthProfiles({});
     setAppointments([]);
@@ -4819,30 +4897,30 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setCalendarSyncEnabled(false);
     setSimulatedRole(null);
     setSimulatedEmail(null);
-    
+
     // Reset base links
     setLastSyncAt(null);
     setLastPullAt(null);
     setLastPushAt(null);
     setLastKnownRevision(0);
-    
+
     setIsLoading(false);
   };
 
   const restoreDemoData = () => {
     setIsLoading(true);
     setActiveUser('demo');
-    
+
     const fallbackUser: UserAccount = {
       ...mockUser,
       provider: 'mock',
       loggedAt: new Date().toISOString()
     };
-    
+
     setUser(fallbackUser);
     const sanitizedMockMembers = mockMembers.map(m => ({ ...m, status: 'ACTIVE' as const }));
     const sanitizedMockAppointments = mockAppointments.map(a => ({ ...a, retentionStatus: 'ACTIVE' as const }));
-    
+
     setMembers(sanitizedMockMembers);
     setHealthProfiles(mockHealthProfiles);
     setAppointments(sanitizedMockAppointments);
@@ -4861,7 +4939,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setCalendarSyncEnabled(true);
     setSimulatedRole(null);
     setSimulatedEmail(null);
-    
+
     saveAppState({
       user: fallbackUser,
       members: sanitizedMockMembers,
@@ -4891,7 +4969,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       medicationPrescriptions: [],
       medicationDoseReminders: []
     }, 'demo');
-    
+
     setIsLoading(false);
   };
 
@@ -4986,7 +5064,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         if (Array.isArray(data.medicalOrders)) setMedicalOrders(markPendingSync(data.medicalOrders));
         if (Array.isArray(data.medicationPrescriptions)) setMedicationPrescriptions(markPendingSync(data.medicationPrescriptions));
         if (Array.isArray(data.medicationDoseReminders)) setMedicationDoseReminders(markPendingSync(data.medicationDoseReminders));
-        
+
         setTimeout(async () => {
           try {
             await syncNow();
@@ -5006,30 +5084,27 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   // ── CAPA OPERACIONAL GOOGLE-NATIVE FOUNDATION ACTIONS ──────────────────────
 
-  /**
-   * requestGoogleNativeToken — Obtiene token operacional via TokenManager.
-   * Intenta caché en memoria primero; si expiró, abre popup de GIS.
-   * NUNCA guarda el token en localStorage ni sessionStorage.
-   */
-  const requestGoogleNativeToken = async (): Promise<string | null> => {
-    const clientId = process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID;
-    if (!clientId) {
-      setOpSyncStatus('error');
-      setOpSyncError('NEXT_PUBLIC_GOOGLE_CLIENT_ID no configurada.');
-      return null;
-    }
-
-    setOpSyncStatus('syncing');
-    setOpSyncError(null);
-    try {
-      // Usar TokenManager: reusar token en memoria si es válido
-      return await ensureOperationalToken(clientId, false);
-    } catch (err: any) {
-      const errCode = err?.error || err?.message || 'Error de autorización';
-      setOpSyncStatus('error');
-      setOpSyncError(errCode);
-      return null;
-    }
+  /** Vacia las estructuras clinicas en memoria. NO toca sesion, preferencias ni pendientes. */
+  const vaciarEstadoClinico = () => {
+    setMembers([]);
+    setHealthProfiles({});
+    setAppointments([]);
+    setCheckups([]);
+    setVaccines([]);
+    setExams([]);
+    setExamResults({});
+    setDocuments([]);
+    setHistory([]);
+    setReminders([]);
+    setTasks([]);
+    setMedicalOrders([]);
+    setMedicationPrescriptions([]);
+    setMedicationDoseReminders([]);
+    setAppointmentCandidates([]);
+    setPets([]);
+    setPetWeights([]);
+    setPetVaccines([]);
+    setPetHistory([]);
   };
 
   /**
@@ -5056,17 +5131,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const pullFromGoogle = async () => {
     // A6-F3 · Guarda estructural del modo demostración.
     if (origenDatosRef.current === 'DEMO') return;
+    if (typeof window !== 'undefined' && window.location.pathname.startsWith('/invitacion')) return;
 
-    /*
-     * Bloque H · antes de leer, lo que está sin enviar. Si no sale, NO se
-     * lee: el expediente de la hoja no tiene esos cambios, y aplicarlo los
-     * quitaría de la pantalla. La copia local, que sí los tiene, es la mejor
-     * vista que hay; se leerá cuando la cola se vacíe.
-     */
+    const generacionInicio = generacionContextoRef.current;
+    const urlInicio = sesionBackend().url();
+    const subInicio = usuarioActivoRef.current?.googleId ?? user?.googleId ?? null;
+    const subCred = sujetoDe(sesionDeLaAplicacion.credencialEnMemoria);
+    if (subCred && subInicio && subCred !== subInicio) return;
+
     if ((colaRef.current?.longitud ?? 0) > 0) {
       const informe = await vaciarCola();
-      // Bloque I · solo cuenta lo de esta cuenta: lo retenido de otra no sale
-      // con esta credencial, y bloquear la lectura por ello sería para siempre.
+      if (generacionInicio !== generacionContextoRef.current || sesionBackend().url() !== urlInicio) {
+        return;
+      }
       if ((informe?.quedanPropios ?? 0) > 0) {
         setOpSyncError('Hay cambios sin enviar: se leerá la hoja cuando salgan.');
         throw Object.assign(new Error('cola pendiente'), { codigo: 'COLA_PENDIENTE', reintentable: true });
@@ -5082,18 +5159,52 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         familyId: null,
       });
 
+      // Si el usuario cambió de familia o bloqueó sesión mientras `loadAll` estaba
+      // en vuelo, se descarta esta respuesta tardía sin tocar la memoria.
+      if (generacionInicio !== generacionContextoRef.current || sesionBackend().url() !== urlInicio) {
+        return;
+      }
+
       aplicarDatosRemotos(datos);
+      setMiAccesoRemoto(datos.miAcceso ?? null);
       setSinAcceso(false);
+      if (typeof window !== 'undefined' && subInicio && urlInicio) {
+        const previo = grupoActivoDeCuenta(window.localStorage, subInicio);
+        actualizarMetadatosGrupo(window.localStorage, subInicio, urlInicio, {
+          estado: 'ACTIVO',
+          ...(datos.familia?.nombre?.trim() ? { aliasFamilia: datos.familia.nombre.trim() } : {}),
+          ...(datos.miAcceso?.rol ? { rolUltimo: datos.miAcceso.rol } : {}),
+          ...(datos.despliegueAntiguo === true
+            ? {
+                requiereActualizacion: true,
+                ...(!previo?.versionBackend ? { versionBackend: 'e7' } : {}),
+              }
+            : datos.despliegueAntiguo === false
+              ? { requiereActualizacion: false }
+              : {}),
+        });
+        refrescarEstadoGrupos(subInicio);
+      }
       setLastPullAt(new Date().toISOString());
       setLastSyncAt(new Date().toISOString());
       setOpSyncStatus('synced');
     } catch (err: unknown) {
+      if (generacionInicio !== generacionContextoRef.current || sesionBackend().url() !== urlInicio) {
+        return;
+      }
       const codigo = (err as { codigo?: string } | null)?.codigo ?? '';
       if (codigo === 'SIN_IDENTIDAD') vigiaRef.current?.faltoIdentidad();
-      // Bloque M · la cuenta no figura en ACCESO de esta hoja: no es un fallo
-      // técnico sino alguien que llega sin expediente. `PuertaExpediente` le
-      // enseña los dos caminos (me invitaron / crear el de mi familia).
-      if (codigo === 'ACCESO_DENEGADO') setSinAcceso(true);
+      if (codigo === 'ACCESO_DENEGADO') {
+        // Revocación en caliente: marcar grupo como REVOCADO, vaciar memoria clínica y avisar.
+        cerrarVisorDocumento();
+        vaciarEstadoClinico();
+        setMiAccesoRemoto(null);
+        setSinAcceso(true);
+        if (typeof window !== 'undefined' && subInicio && urlInicio) {
+          actualizarMetadatosGrupo(window.localStorage, subInicio, urlInicio, { estado: 'REVOCADO' });
+          refrescarEstadoGrupos(subInicio);
+        }
+      }
       console.error('[AppContext] no se pudo releer el expediente:', err);
       setOpSyncStatus('error');
       setOpSyncError(
@@ -5138,19 +5249,146 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
-  const registrarHojaFamiliar = async (url: string): Promise<ResultadoRegistro> => {
-    const resultado = await comprobarYRegistrar(url);
+  /** Repuebla el estado clinico desde una instantanea guardada. */
+  const aplicarEstadoRestaurado = (g: SavedAppState) => {
+    setMembers(g.members || []);
+    setHealthProfiles(g.healthProfiles || {});
+    setAppointments(g.appointments || []);
+    setCheckups(g.checkups || []);
+    setVaccines(g.vaccines || []);
+    setExams(g.exams || []);
+    setExamResults(g.examResults || {});
+    setDocuments(g.documents || []);
+    setHistory(g.history || []);
+    setReminders(g.reminders || []);
+    setTasks(g.tasks || []);
+    setMedicalOrders(g.medicalOrders || []);
+    setMedicationPrescriptions(g.medicationPrescriptions || []);
+    setMedicationDoseReminders(g.medicationDoseReminders || []);
+    setAppointmentCandidates(g.appointmentCandidates || []);
+  };
+
+  const registrarHojaFamiliar = async (url: string, aliasFamilia?: string): Promise<ResultadoRegistro> => {
+    const resultado = await comprobarYRegistrar(url, { aliasFamilia });
     if (resultado.ok) {
-      setHojaRegistrada(true);
+      generacionContextoRef.current += 1;
+      escrituraSuspendidaRef.current = true;
+      cerrarVisorDocumento();
+      vaciarEstadoClinico();
+      setMiAccesoRemoto(null);
+      setInvitations([]);
+      setPendingInvitations([]);
+      setHayCambiosRemotos(false);
+      setErrorCarga(null);
+      setOpSyncError(null);
       setSinAcceso(false);
+      refrescarEstadoGrupos();
+      sesionDeLaAplicacion.sincronizarContexto();
+      escrituraSuspendidaRef.current = false;
+
       await flushPendingSync();
-      // Recién registrada —o cambiada—, el expediente de esa hoja todavía no
-      // se ha leído.
       cargaAlEntrarRef.current?.reiniciar();
       await cargaAlEntrarRef.current?.intentar();
     }
     return resultado;
   };
+
+  const cambiarFamiliaActiva = useCallback(
+    async (idGrupo: string): Promise<void> => {
+      if (origenDatosRef.current === 'DEMO' || typeof window === 'undefined') return;
+      const sub = usuarioActivoRef.current?.googleId ?? user?.googleId ?? null;
+      if (!sub || !idGrupo) return;
+
+      // 1 · Invalidar cualquier petición en vuelo de la familia saliente
+      generacionContextoRef.current += 1;
+      escrituraSuspendidaRef.current = true;
+
+      // 2 · Descartar TODO el estado clínico en memoria y revocar URLs `blob:`
+      cerrarVisorDocumento();
+      vaciarEstadoClinico();
+      setMiAccesoRemoto(null);
+      setInvitations([]);
+      setPendingInvitations([]);
+      setHayCambiosRemotos(false);
+      setSinAcceso(false);
+      setErrorCarga(null);
+      setOpSyncError(null);
+      setLastKnownRevision(0);
+
+      // 3 · Activar el nuevo grupo en `pate:grupos:v2` y su ticket particionado
+      const nuevoActivo = activarGrupoDeCuenta(window.localStorage, sub, idGrupo);
+      refrescarEstadoGrupos(sub);
+      sesionDeLaAplicacion.sincronizarContexto();
+
+      // 4 · Hidratar instantánea particionada (si existe) y recargar desde el nuevo backend
+      if (nuevoActivo) {
+        const instantanea = loadAppState(sub, nuevoActivo.urlBackend);
+        if (instantanea) {
+          aplicarEstadoRestaurado(instantanea);
+          setPets(instantanea.pets || []);
+          setPetWeights(instantanea.petWeights || []);
+          setPetVaccines(instantanea.petVaccines || []);
+          setPetHistory(instantanea.petHistory || []);
+          setPetModules(normalizarModulos(instantanea.petModules));
+        }
+      }
+      escrituraSuspendidaRef.current = false;
+
+      await vaciarCola();
+      cargaAlEntrarRef.current?.reiniciar();
+      await cargaAlEntrarRef.current?.intentar();
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [user?.googleId, cerrarVisorDocumento, refrescarEstadoGrupos],
+  );
+
+  const retirarGrupoFamiliar = useCallback(
+    (idGrupo: string): void => {
+      if (typeof window === 'undefined') return;
+      const sub = usuarioActivoRef.current?.googleId ?? user?.googleId ?? null;
+      if (!sub || !idGrupo) return;
+
+      const eraActivo = grupoActivoDeCuenta(window.localStorage, sub)?.idGrupo === idGrupo;
+      if (!retirarGrupoDeCuenta(window.localStorage, sub, idGrupo)) return;
+
+      if (eraActivo) {
+        generacionContextoRef.current += 1;
+        escrituraSuspendidaRef.current = true;
+        cerrarVisorDocumento();
+        vaciarEstadoClinico();
+        setMiAccesoRemoto(null);
+        setInvitations([]);
+        setPendingInvitations([]);
+        setHayCambiosRemotos(false);
+        setSinAcceso(false);
+        setErrorCarga(null);
+        setOpSyncError(null);
+        refrescarEstadoGrupos(sub);
+        sesionDeLaAplicacion.sincronizarContexto();
+        const nuevoActivo = grupoActivoDeCuenta(window.localStorage, sub);
+        if (nuevoActivo) {
+          const instantanea = loadAppState(sub, nuevoActivo.urlBackend);
+          if (instantanea) {
+            aplicarEstadoRestaurado(instantanea);
+            setPets(instantanea.pets || []);
+            setPetWeights(instantanea.petWeights || []);
+            setPetVaccines(instantanea.petVaccines || []);
+            setPetHistory(instantanea.petHistory || []);
+            setPetModules(normalizarModulos(instantanea.petModules));
+          }
+        }
+        escrituraSuspendidaRef.current = false;
+
+        if (sesionBackend().url() !== null) {
+          cargaAlEntrarRef.current?.reiniciar();
+          void cargaAlEntrarRef.current?.intentar();
+        }
+      } else {
+        refrescarEstadoGrupos(sub);
+      }
+    },
+    [user?.googleId, cerrarVisorDocumento, refrescarEstadoGrupos],
+  );
 
   // Enlace directo `?hoja=<url /exec>` (Ajustes ▸ «Copiar enlace»): se
   // comprueba como si se hubiera pegado, se quita de la barra de direcciones
@@ -5160,6 +5398,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     registrarHojaRef.current = registrarHojaFamiliar;
   });
   useEffect(() => {
+    // En `/invitacion?hoja=…` o cuando aún no hay sesión en `/` el parámetro
+    // `?hoja=` lo atiende la pantalla unificada de reconexión multidispositivo.
+    if (window.location.pathname.startsWith('/invitacion')) return;
+    if (!getActiveUser() && window.location.pathname === '/') return;
     const url = hojaDelEnlace(window.location.search);
     if (!url) return;
     const limpia = new URL(window.location.href);
@@ -5219,249 +5461,76 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     exportState();
   };
 
-  // ── ROLE SIMULATION & ACCESS CONTROL FILTERING ──────────────────────────────
-  
-  // Active email matching simulated or actual Google user
+  // ── Fase 4 · Hidratación real de rol y alcance desde `leerExpediente` ───────
   const activeEmail = simulatedEmail || user?.email || null;
+  const matchedDemoSelf = activeEmail
+    ? members.find(
+      (m) =>
+        m.email &&
+        normalizarEmail(m.email) === normalizarEmail(activeEmail) &&
+        m.canAccessPortal === true &&
+        m.permissionStatus === 'ACTIVE',
+    )
+    : null;
 
-  // Determine role and matched member
-  let currentUserRole: 'FAMILY_ADMIN' | 'MEMBER_SELF' | 'VIEWER' = 'FAMILY_ADMIN';
-  let currentMemberSelfId: string | null = null;
+  const capacidades = resolverCapacidadesUi({
+    origenDatos,
+    miAcceso: miAccesoRemoto,
+    rolUltimoGrupo: grupoActivo?.rolUltimo ?? null,
+    simulatedRole: origenDatos === 'DEMO' ? simulatedRole : null,
+    pacientePropioDemo:
+      matchedDemoSelf?.id ?? members.find((m) => m.relationship === 'SELF')?.id ?? null,
+  });
 
-  if (simulatedRole) {
-    currentUserRole = simulatedRole;
-    if (currentUserRole === 'MEMBER_SELF') {
-      const matched = members.find(m => m.email && m.email.toLowerCase() === activeEmail?.toLowerCase() && m.canAccessPortal === true && m.permissionStatus === 'ACTIVE');
-      currentMemberSelfId = matched ? matched.id : (members.find(m => m.relationship === 'SELF')?.id || null);
-    }
-  } else if (currentUserFamilyAccess) {
-    // G4 · el rol ya no lo dice Firestore: lo dice la fila de `ACCESO` que
-    // resuelve el router. El mapeo es el mismo.
-    if (currentUserFamilyAccess.role === 'OWNER' || currentUserFamilyAccess.role === 'CAREGIVER') {
-      currentUserRole = 'FAMILY_ADMIN';
-    } else if (currentUserFamilyAccess.role === 'MEMBER') {
-      currentUserRole = 'MEMBER_SELF';
-      currentMemberSelfId = currentUserFamilyAccess.memberId;
-    } else if (currentUserFamilyAccess.role === 'VIEWER') {
-      currentUserRole = 'VIEWER';
-    }
-  } else if (activeEmail) {
-    const matched = members.find(m => m.email && m.email.toLowerCase() === activeEmail.toLowerCase() && m.canAccessPortal === true && m.permissionStatus === 'ACTIVE');
-    if (matched) {
-      currentUserRole = 'MEMBER_SELF';
-      currentMemberSelfId = matched.id;
-    }
-  }
+  const currentUserRole: 'FAMILY_ADMIN' | 'MEMBER_SELF' | 'VIEWER' = capacidades.rolLegadoUi;
+  const currentMemberSelfId: string | null = capacidades.pacientePropio;
 
-  // Member permissions default configuration
-  const matchedMember = currentMemberSelfId ? members.find(m => m.id === currentMemberSelfId) : null;
-  const memberPerms: MemberPermissions = matchedMember?.permissions || {
-    canManageOwnProfile: currentUserRole !== 'VIEWER',
-    canManageOwnAppointments: currentUserRole !== 'VIEWER',
-    canManageOwnDocuments: currentUserRole !== 'VIEWER',
-    canViewOwnHistory: true,
-    canUploadDocuments: currentUserRole !== 'VIEWER',
-    canExportOwnData: false,
-    canViewFamilyData: currentUserRole !== 'MEMBER_SELF',
-    canManageFamilyData: currentUserRole === 'FAMILY_ADMIN'
+  const puedeVerPacientePorRol = (pacienteId: string | undefined): boolean => {
+    if (!pacienteId) return true;
+    if (capacidades.alcanceTotal) return true;
+    if (capacidades.pacientePropio && pacienteId === capacidades.pacientePropio) return true;
+    if (capacidades.pacientesPermitidos.includes(pacienteId)) return true;
+    return false;
   };
 
-  // If role is MEMBER_SELF, override family data access if granular permissions don't allow it
-  const canViewFamily = currentUserRole === 'FAMILY_ADMIN' || memberPerms.canViewFamilyData;
-
-  const filterByRole = <T extends { memberId?: string; id?: string }>(array: T[], memberIdField: keyof T = 'memberId'): T[] => {
-    if (currentUserRole === 'MEMBER_SELF' && !canViewFamily) {
-      return array.filter(item => {
-        const itemMemberId = memberIdField === 'id' ? item.id : item[memberIdField];
-        return itemMemberId === currentMemberSelfId;
-      });
-    }
-    return array;
+  const filterByRole = <T extends { memberId?: string; id?: string }>(
+    array: T[],
+    memberIdField: keyof T = 'memberId',
+  ): T[] => {
+    if (capacidades.alcanceTotal) return array;
+    return array.filter((item) => {
+      const rawMemberId = memberIdField === 'id' ? item.id : item[memberIdField];
+      const itemMemberId = typeof rawMemberId === 'string' ? rawMemberId : undefined;
+      return puedeVerPacientePorRol(itemMemberId);
+    });
   };
 
   // Exposed arrays to UI components
-  const exposedMembers = members.map(m => ({
-    ...m,
-    status: m.status || 'ACTIVE'
-  })).filter(m => {
-    if (m.status === 'DELETED') return false;
-    if (currentUserRole === 'MEMBER_SELF' && !canViewFamily) {
-      return m.id === currentMemberSelfId;
-    }
-    return true;
-  });
-
-  // ── SECURE GOOGLE-NATIVE SHARING PHASE 3B METHODS ─────────────────────────────
-
-  const shareDocumentWithMember = async (documentId: string, email: string): Promise<void> => {
-    // A6-F3 · Guarda estructural del modo demostración.
-    if (origenDatosRef.current === 'DEMO') return;
-    if (!email) throw new Error('El miembro familiar debe poseer un correo electrónico registrado.');
-
-    const token = await requestGoogleNativeToken();
-    if (!token) throw new Error('No se pudo obtener autorización de Google.');
-
-    const doc = documents.find(d => d.id === documentId);
-    if (!doc) throw new Error('Documento no encontrado.');
-    if (!doc.driveFileId) throw new Error('El archivo no ha sido subido a Google Drive aún.');
-
-    const aceptadoCompartir = await confirmar({
-      titulo: 'Compartir documento',
-      descripcion: `Se dará acceso al documento «${doc.fileName}» a ${email}. Podrá abrirlo desde su cuenta de Google mientras no revoques el acceso.`,
-      etiquetaConfirmar: 'Compartir documento',
-      tono: 'primario',
+  const exposedMembers = members
+    .map((m) => ({
+      ...m,
+      status: m.status || 'ACTIVE',
+    }))
+    .filter((m) => {
+      if (m.status === 'DELETED') return false;
+      return puedeVerPacientePorRol(m.id);
     });
-    if (!aceptadoCompartir) return;
 
-    try {
-      setOpSyncStatus('syncing');
-      setOpSyncError(null);
+  // ── COMPARTICIÓN SOBERANA POR ROL Y ALCANCE (FASE 2) ───────────────────────
 
-      // Llamar API de permisos de Drive
-      const permissionId = await shareFileWithUser(token, doc.driveFileId, email);
-
-      // Actualizar estado local del documento
-      const updatedDoc: ClinicalDocument = {
-        ...doc,
-        sharedWithEmail: email,
-        permissionId,
-        sharedAt: new Date().toISOString(),
-        revokedAt: null,
-        shareStatus: 'SHARED',
-        shareError: null,
-        syncStatus: 'PENDING_SYNC',
-        updatedAt: new Date().toISOString()
-      };
-
-      setDocuments(prev => prev.map(d => d.id === documentId ? updatedDoc : d));
-
-      // Registrar evento en historial (Auditoría)
-      const shareEvent: MedicalHistoryEvent = {
-        id: `hist-share-${Date.now()}`,
-        memberId: doc.memberId,
-        eventType: 'DOCUMENT',
-        title: 'Documento compartido',
-        description: `Documento "${doc.fileName}" compartido con ${email} (lector). File ID: ${doc.driveFileId}, Permission ID: ${permissionId}.`,
-        eventDate: new Date().toISOString().split('T')[0],
-        createdAt: new Date().toISOString()
-      };
-      setHistory(prev => [shareEvent, ...prev]);
-
-      // Sincronizar en lote a la base operacional Sheets en segundo plano
-
-      avisar(`El documento «${doc.fileName}» se compartió correctamente.`);
-    } catch (err: any) {
-      console.error('Error al compartir documento:', err);
-      setDocuments(prev => prev.map(d => d.id === documentId ? {
-        ...d,
-        shareStatus: 'ERROR',
-        shareError: err.message || 'Error de API'
-      } : d));
-
-      // Auditoría de error
-      const errEvent: MedicalHistoryEvent = {
-        id: `hist-share-err-${Date.now()}`,
-        memberId: doc.memberId,
-        eventType: 'DOCUMENT',
-        title: 'Error de compartición',
-        description: `Fallo al compartir documento "${doc.fileName}" con ${email}. Error: ${err.message || 'API error'}`,
-        eventDate: new Date().toISOString().split('T')[0],
-        createdAt: new Date().toISOString()
-      };
-      setHistory(prev => [errEvent, ...prev]);
-      throw err;
-    }
+  const shareDocumentWithMember = async (_documentId: string, _email: string): Promise<void> => {
+    avisar(
+      'Los documentos clínicos se comparten automáticamente según el rol y los pacientes asignados en Ajustes, sin crear enlaces ni permisos sueltos en Google Drive.',
+    );
   };
 
-  const revokeDocumentShare = async (documentId: string): Promise<void> => {
-    const token = await requestGoogleNativeToken();
-    if (!token) throw new Error('No se pudo obtener autorización de Google.');
-
-    const doc = documents.find(d => d.id === documentId);
-    if (!doc) throw new Error('Documento no encontrado.');
-    if (!doc.driveFileId) throw new Error('El archivo no tiene ID de Drive.');
-    if (!doc.permissionId) throw new Error('El archivo no posee ID de permiso registrado.');
-
-    const targetEmail = doc.sharedWithEmail || 'correo';
-
-    const aceptadoRevocarDoc = await confirmar({
-      titulo: 'Revocar acceso al documento',
-      descripcion: `${targetEmail} dejará de poder abrir «${doc.fileName}».`,
-      etiquetaConfirmar: 'Revocar acceso',
-      tono: 'peligro',
-    });
-    if (!aceptadoRevocarDoc) return;
-
-    try {
-      setOpSyncStatus('syncing');
-      setOpSyncError(null);
-
-      // Llamar API para revocar
-      await revokeFileShare(token, doc.driveFileId, doc.permissionId);
-
-      // Actualizar estado local
-      const updatedDoc: ClinicalDocument = {
-        ...doc,
-        revokedAt: new Date().toISOString(),
-        shareStatus: 'REVOKED',
-        syncStatus: 'PENDING_SYNC',
-        updatedAt: new Date().toISOString(),
-        permissionId: null,
-        sharedWithEmail: null
-      };
-
-      setDocuments(prev => prev.map(d => d.id === documentId ? updatedDoc : d));
-
-      // Auditoría
-      const revokeEvent: MedicalHistoryEvent = {
-        id: `hist-rev-${Date.now()}`,
-        memberId: doc.memberId,
-        eventType: 'DOCUMENT',
-        title: 'Documento revocado',
-        description: `Acceso al documento "${doc.fileName}" compartido previamente con ${targetEmail} revocado exitosamente.`,
-        eventDate: new Date().toISOString().split('T')[0],
-        createdAt: new Date().toISOString()
-      };
-      setHistory(prev => [revokeEvent, ...prev]);
-
-      avisar(`Se revocó el acceso de ${targetEmail} al documento.`);
-    } catch (err: any) {
-      console.error('Error al revocar acceso al documento:', err);
-      setDocuments(prev => prev.map(d => d.id === documentId ? {
-        ...d,
-        shareStatus: 'ERROR',
-        shareError: `Error al revocar: ${err.message}`
-      } : d));
-      throw err;
-    }
+  const revokeDocumentShare = async (_documentId: string): Promise<void> => {
+    avisar(
+      'Para retirar el acceso a los documentos de un familiar, revoca o ajusta su acceso en Ajustes ▸ Accesos familiares: el corte es inmediato.',
+    );
   };
 
   // ─── Session lock / inactivity ────────────────────────────────────────────────
-
-  /** Vacia las 15 estructuras clinicas. NO toca sesion, preferencias ni pendientes. */
-  const vaciarEstadoClinico = () => {
-    setMembers([]);
-    setHealthProfiles({});
-    setAppointments([]);
-    setCheckups([]);
-    setVaccines([]);
-    setExams([]);
-    setExamResults({});
-    setDocuments([]);
-    setHistory([]);
-    setReminders([]);
-    setTasks([]);
-    setMedicalOrders([]);
-    setMedicationPrescriptions([]);
-    setMedicationDoseReminders([]);
-    setAppointmentCandidates([]);
-    // Bloque D · Sin esto, los datos de las mascotas sobreviven al bloqueo de
-    // sesión, que es exactamente lo que A6-F3 vino a impedir.
-    setPets([]);
-    setPetWeights([]);
-    setPetVaccines([]);
-    setPetHistory([]);
-  };
 
   /**
    * Bloquea la sesion de verdad: ademas de la superposicion, vacia la memoria
@@ -5485,12 +5554,20 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     escribirMarcadorBloqueo(ahora, origenDatosRef.current);  // ...y en el marcador
 
     sessionLockedRef.current = true;                // (3) el ref, sincrono
+    generacionContextoRef.current += 1;             // descarta lecturas en vuelo
     setSessionLocked(true);
     setSessionLockedAt(new Date(ahora).toISOString());
     setEstadoBloqueo('bloqueado');
     setErrorRestauracion(null);
 
+    cerrarVisorDocumento();
     vaciarEstadoClinico();                          // (4) la memoria clinica
+    setPetModules(MODULOS_VACIOS);
+    // Fase 3 · purga inmediata de la instantánea clínica de lectura en localStorage,
+    // preservando la cola offline (`pate:cola:v3`) si existen mutaciones pendientes.
+    purgarCacheClinicaEnBloqueo(undefined, {
+      conservarDemo: origenDatosRef.current === 'DEMO',
+    });
   };
 
   /**
@@ -5576,25 +5653,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setSessionLockedAt(null);
     setEstadoBloqueo('abierto');
     resetIdleTimer();
-  };
-
-  /** Repuebla el estado clinico desde una instantanea guardada (solo DEMO). */
-  const aplicarEstadoRestaurado = (g: SavedAppState) => {
-    setMembers(g.members || []);
-    setHealthProfiles(g.healthProfiles || {});
-    setAppointments(g.appointments || []);
-    setCheckups(g.checkups || []);
-    setVaccines(g.vaccines || []);
-    setExams(g.exams || []);
-    setExamResults(g.examResults || {});
-    setDocuments(g.documents || []);
-    setHistory(g.history || []);
-    setReminders(g.reminders || []);
-    setTasks(g.tasks || []);
-    setMedicalOrders(g.medicalOrders || []);
-    setMedicationPrescriptions(g.medicationPrescriptions || []);
-    setMedicationDoseReminders(g.medicationDoseReminders || []);
-    setAppointmentCandidates(g.appointmentCandidates || []);
   };
 
   /** Repuebla el estado clinico desde el backend (REAL con Firebase). */
@@ -5827,7 +5885,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       errorCarga,
       reintentarCarga,
       familyId,
-      
+
       // Google Drive states
       driveAccessToken,
       driveStatus,
@@ -5841,7 +5899,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       lastCalendarAuthTime,
 
       // Google Sheets states
-      
+
       signIn,
       signOut,
       addMember,
@@ -5856,12 +5914,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       addVaccine,
       addExam,
       uploadDocument,
+      abrirDocumento,
+      cerrarVisorDocumento,
       deleteDocument,
       completeTask,
       toggleReminder,
       setDriveSync,
       setCalendarSync,
-      
+
       // Google Drive Actions
       connectDrive,
 
@@ -5881,7 +5941,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       inactivateMember,
       reactivateMember,
       runAppointmentRetentionCleanup,
-      
+
       clearAllData,
       restoreDemoData,
       clearDemoData,
@@ -5981,10 +6041,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       cambiosRetenidos,
       renderizarBotonGoogle,
       registrarHojaFamiliar,
+      gruposFamiliares,
+      grupoActivo,
+      cambiarFamiliaActiva,
+      retirarGrupoFamiliar,
       urlDeLaHojaFamiliar,
+      miAcceso: miAccesoRemoto,
+      capacidades,
       pendingInvitations,
       invitations,
       createInvitation,
+      invitarConEnlace,
+      cambiarRolAcceso,
       refrescarInvitaciones,
       acceptInvitation,
       revokeInvitation,
@@ -6001,6 +6069,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       origenDatos,
     }}>
       {children}
+      <VisorDocumentoModal
+        estado={visorDoc}
+        esAdminFamiliar={capacidades.rolReal === 'TITULAR'}
+        onCerrar={cerrarVisorDocumento}
+      />
     </AppContext.Provider>
   );
 }

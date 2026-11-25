@@ -83,8 +83,8 @@ export const DIRECTIVAS_CSP: Readonly<Record<string, readonly string[]>> = {
   // apuntaban ahí eran datos de prueba.
   'img-src': ["'self'", 'data:', 'blob:', 'https://lh3.googleusercontent.com'],
 
-  // Destinos de red confirmados en el código: www.googleapis.com y
-  // accounts.google.com para GIS.
+  // Destinos de red confirmados en el código: accounts.google.com para GIS y
+  // los dos orígenes del Web App de Apps Script de cada titular.
   //
   // `*.firebaseio.com` NO está: la auditoría de A7 confirmó cero referencias a
   // Realtime Database. Permitir conexiones a un servicio que la aplicación no
@@ -100,23 +100,18 @@ export const DIRECTIVAS_CSP: Readonly<Record<string, readonly string[]>> = {
   // comprueba también el destino de la redirección. Con solo el primer host, la
   // petición sigue muriendo. Lo fija `e2e/webapp-humo.e2e.ts` (E0b-3).
   //
-  // G4 · Aquí había `https://*.googleapis.com`. Cubría Sheets, Drive y
-  // Calendar, que se usan, y también Firestore, Identity Toolkit y Secure
-  // Token, que se fueron con Firebase. Un comodín no se recorta: se sustituye
-  // por los hosts que el navegador de verdad llama, medidos en el código:
-  //
-  //   www.googleapis.com     Drive y Calendar
-  //
   // Bloque H · `sheets.googleapis.com` salió: la hoja de la familia la escribe
-  // el Web App, y las dos salidas a Sheets del navegador —exportación e
-  // informe individual— no tenían botón desde G4b y se retiraron.
+  // el Web App.
   //
-  // `oauth2.googleapis.com` (tokeninfo) NO entra: lo llama el backend, en
-  // Auth.gs, nunca el navegador. Una prueba recorre src/ y exige que todo host
-  // de googleapis que aparezca en el código esté en esta lista.
+  // Fase 2 · `www.googleapis.com` también salió: Drive y Calendar pasaron al
+  // Web App soberano de cada titular (`subirDocumento`, `descargarDocumento` y
+  // `sincronizarCitaCalendario`), dejando a la PWA únicamente con identidad OIDC
+  // (`openid profile email`).
+  //
+  // `oauth2.googleapis.com` (tokeninfo) NO entra: lo llama el backend en GAS,
+  // nunca el navegador.
   'connect-src': [
     "'self'",
-    'https://www.googleapis.com',
     'https://accounts.google.com',
     'https://script.google.com',
     'https://script.googleusercontent.com',

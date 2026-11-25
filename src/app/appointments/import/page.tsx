@@ -259,7 +259,7 @@ export default function AppointmentsImportPage() {
   const filteredCandidates = appointmentCandidates.filter(c => c.status === filterStatus);
 
   return (
-    <div className="flex flex-col gap-6 select-none pb-12">
+    <div className="flex flex-col gap-6 pb-12">
       {/* Header Info */}
       <section className="bg-white p-5 rounded-3xl border border-slate-100 shadow-sm flex items-center justify-between">
         <div className="flex items-center gap-3">
@@ -464,8 +464,8 @@ export default function AppointmentsImportPage() {
                     {/* Confidencia badge */}
                     <div className="flex justify-between items-center">
                       <div className="flex items-center gap-1.5">
-                        <span className="text-[9px] text-slate-500 font-bold">Confianza de extracción:</span>
-                        <span className={`text-[8px] font-black px-1.5 py-0.5 rounded uppercase leading-none ${
+                        <span className="text-xs text-slate-600 font-bold">Confianza de extracción:</span>
+                        <span className={`text-xs font-black px-2 py-0.5 rounded uppercase leading-none ${
                           cand.confidence === 'HIGH' ? 'bg-emerald-100 text-emerald-800' :
                           cand.confidence === 'MEDIUM' ? 'bg-amber-100 text-amber-800' :
                           'bg-rose-100 text-rose-800'
@@ -474,7 +474,7 @@ export default function AppointmentsImportPage() {
                            cand.confidence === 'MEDIUM' ? 'Media' : 'Baja'}
                         </span>
                       </div>
-                      <span className="text-[9.5px] text-slate-500 font-medium">Recibido: {new Date(cand.receivedAt).toLocaleDateString('es-CO')}</span>
+                      <span className="text-xs text-slate-600 font-medium">Recibido: {new Date(cand.receivedAt).toLocaleDateString('es-CO')}</span>
                     </div>
 
                     {/* Email info summary */}

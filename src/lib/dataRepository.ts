@@ -42,7 +42,8 @@ import type {
   AppointmentEmailSource,
   ImportedEmailAppointmentCandidate,
 } from '../domain/models';
-import type { FamilySettings, FamilyInvitation, FamilyAccess } from './tiposAcceso';
+import type { FamilySettings, FamilyInvitation, FamilyAccess, OpcionesAlcanceAcceso, ResultadoCreacionInvitacion } from './tiposAcceso';
+import type { MiAccesoExpediente, ResumenFamiliaExpediente } from './router';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // SECTION 1: Context passed to every repository call
@@ -104,6 +105,12 @@ export interface AllFamilyData {
   gmailOnlyFutureAppointments: boolean;
   lastGmailScanAt:             string | null;
   nextGmailScanAt:             string | null;
+  /** Fase 4 · Rol y alcance reales devueltos por `leerExpediente`. */
+  miAcceso?:                   MiAccesoExpediente | null;
+  /** Fase 4 · Identidad básica de la familia (`familiaId`, `nombre`) devuelta por `leerExpediente`. */
+  familia?:                    ResumenFamiliaExpediente | null;
+  /** Fase 6 · `true` cuando `leerExpediente` cayó a `exportar`/`porPaciente` (hoja `e7`). */
+  despliegueAntiguo?:          boolean;
 }
 
 /** The empty initial state used when Firestore (or Sheets) has no data yet. */
@@ -204,19 +211,19 @@ export interface DataRepository {
 
   // ── Appointments ──────────────────────────────────────────────────────────
   saveAppointment(ctx: RepositoryContext, appt: MedicalAppointment): Promise<void>;
-  darDeBajaAppointment(ctx: RepositoryContext, apptId: string): Promise<void>;
+  darDeBajaAppointment(ctx: RepositoryContext, apptId: string, memberId?: string): Promise<void>;
 
   // ── Checkups ──────────────────────────────────────────────────────────────
   saveCheckup(ctx: RepositoryContext, checkup: PeriodicCheckup): Promise<void>;
-  darDeBajaCheckup(ctx: RepositoryContext, checkupId: string): Promise<void>;
+  darDeBajaCheckup(ctx: RepositoryContext, checkupId: string, memberId?: string): Promise<void>;
 
   // ── Vaccines ──────────────────────────────────────────────────────────────
   saveVaccine(ctx: RepositoryContext, vaccine: VaccineRecord): Promise<void>;
-  darDeBajaVaccine(ctx: RepositoryContext, vaccineId: string): Promise<void>;
+  darDeBajaVaccine(ctx: RepositoryContext, vaccineId: string, memberId?: string): Promise<void>;
 
   // ── Exams ─────────────────────────────────────────────────────────────────
   saveExam(ctx: RepositoryContext, exam: MedicalExam): Promise<void>;
-  darDeBajaExam(ctx: RepositoryContext, examId: string): Promise<void>;
+  darDeBajaExam(ctx: RepositoryContext, examId: string, memberId?: string): Promise<void>;
   /**
    * `memberId` es opcional por compatibilidad y **hace falta** contra el
    * backend del titular: `EXAMENES_RESULTADOS` no tiene columna de paciente y
@@ -232,7 +239,7 @@ export interface DataRepository {
 
   // ── Documents ─────────────────────────────────────────────────────────────
   saveDocument(ctx: RepositoryContext, doc: ClinicalDocument): Promise<void>;
-  darDeBajaDocument(ctx: RepositoryContext, docId: string): Promise<void>;
+  darDeBajaDocument(ctx: RepositoryContext, docId: string, memberId?: string): Promise<void>;
 
   // ── History ───────────────────────────────────────────────────────────────
   saveHistoryEvent(ctx: RepositoryContext, event: MedicalHistoryEvent): Promise<void>;
@@ -245,15 +252,15 @@ export interface DataRepository {
 
   // ── Medical Orders ────────────────────────────────────────────────────────
   saveMedicalOrder(ctx: RepositoryContext, order: MedicalOrder): Promise<void>;
-  darDeBajaMedicalOrder(ctx: RepositoryContext, orderId: string): Promise<void>;
+  darDeBajaMedicalOrder(ctx: RepositoryContext, orderId: string, memberId?: string): Promise<void>;
 
   // ── Medications ───────────────────────────────────────────────────────────
   saveMedication(ctx: RepositoryContext, prescription: MedicationPrescription): Promise<void>;
-  darDeBajaMedication(ctx: RepositoryContext, prescriptionId: string): Promise<void>;
+  darDeBajaMedication(ctx: RepositoryContext, prescriptionId: string, memberId?: string): Promise<void>;
 
   // ── Dose Reminders ────────────────────────────────────────────────────────
   saveDoseReminder(ctx: RepositoryContext, reminder: MedicationDoseReminder): Promise<void>;
-  darDeBajaDoseReminder(ctx: RepositoryContext, reminderId: string): Promise<void>;
+  darDeBajaDoseReminder(ctx: RepositoryContext, reminderId: string, memberId?: string): Promise<void>;
 
   // ── Gmail Sources ─────────────────────────────────────────────────────────
   // ── Mascotas (Bloque D, esquema v6) ──────────────────────────────────────
@@ -319,6 +326,22 @@ export interface DataRepository {
    * solo el backend de la hoja lo tiene.
    */
   listInvitations?(ctx: RepositoryContext): Promise<FamilyInvitation[]>;
+
+  /** Fase 4 · Invita devolviendo el enlace único para compartir por WhatsApp + correo. */
+  invitarConEnlace?(
+    ctx: RepositoryContext,
+    invitedEmail: string,
+    role: 'OWNER' | 'MEMBER' | 'CAREGIVER' | 'VIEWER',
+    alcance: OpcionesAlcanceAcceso,
+  ): Promise<ResultadoCreacionInvitacion>;
+
+  /** Fase 4 · Cambia el rol y/o el alcance (`*`, lista de IDs, `pacientePropio`) de un acceso. */
+  cambiarRolAcceso?(
+    ctx: RepositoryContext,
+    email: string,
+    role: 'OWNER' | 'MEMBER' | 'CAREGIVER' | 'VIEWER',
+    alcance: OpcionesAlcanceAcceso,
+  ): Promise<void>;
 
   watchUserFamilyAccess(
     uid: string,

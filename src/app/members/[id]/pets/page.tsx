@@ -26,7 +26,8 @@ export default function PetsPage() {
   const router = useRouter();
   const params = useParams<{ id: string }>();
   const id = params?.id ?? '';
-  const { user, isLoading, members, pets, petVaccines, addPet, updatePet, setPetActiva } = useApp();
+  const { user, isLoading, members, pets, petVaccines, addPet, updatePet, setPetActiva, capacidades } = useApp();
+  const puedeEscribir = capacidades.puedeEscribirClinico;
   const confirmar = useConfirmacion();
 
   const [formularioAbierto, setFormularioAbierto] = useState(false);
@@ -79,24 +80,26 @@ export default function PetsPage() {
   };
 
   return (
-    <div className="flex flex-col gap-6 select-none pb-12">
-      <section className="flex justify-end items-center">
-        <button
-          onClick={abrirNueva}
-          className="flex items-center gap-2 bg-teal-700 hover:bg-teal-800 active:bg-teal-900 text-white font-extrabold text-xs px-4 py-2.5 rounded-xl shadow-md active:translate-y-0.5 transition-all duration-200"
-        >
-          <Plus aria-hidden="true" className="h-4 w-4" />
-          <span>Registrar mascota</span>
-        </button>
-      </section>
+    <div className="flex flex-col gap-6 pb-12">
+      {puedeEscribir && (
+        <section className="flex justify-end items-center">
+          <button
+            onClick={abrirNueva}
+            className="flex items-center gap-2 bg-teal-700 hover:bg-teal-800 active:bg-teal-900 text-white font-extrabold text-sm px-4 py-2.5 rounded-xl shadow-md active:translate-y-0.5 transition-all duration-200"
+          >
+            <Plus aria-hidden="true" className="h-4 w-4" />
+            <span>Registrar mascota</span>
+          </button>
+        </section>
+      )}
 
       <section className="bg-white p-5 rounded-3xl border border-slate-100 shadow-sm flex items-center gap-3">
         <span aria-hidden="true" className="p-2 bg-teal-50 text-teal-700 rounded-xl">
           <PawPrint className="h-4.5 w-4.5" />
         </span>
         <div>
-          <h2 className="text-sm font-black text-slate-800 leading-tight">Mascotas</h2>
-          <p className="text-[10px] text-slate-500 font-semibold leading-none mt-1">
+          <h2 className="text-base font-black text-slate-900 leading-tight">Mascotas</h2>
+          <p className="text-xs text-slate-600 font-semibold leading-snug mt-1">
             {lista.length === 0
               ? 'Sin mascotas registradas'
               : `${lista.length} ${lista.length === 1 ? 'mascota' : 'mascotas'} a cargo de ${member.fullName}`}
@@ -107,6 +110,7 @@ export default function PetsPage() {
       <ListaMascotas
         mascotas={lista}
         vacunas={petVaccines ?? []}
+        puedeEditar={puedeEscribir}
         onNueva={abrirNueva}
         onEditar={abrirEdicion}
         onCambiarEstado={(m) => void cambiarEstado(m)}

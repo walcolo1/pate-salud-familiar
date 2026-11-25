@@ -165,7 +165,7 @@ export default function AgendaPage() {
   }
 
   return (
-    <div className="flex flex-col gap-6 select-none pb-12">
+    <div className="flex flex-col gap-6 pb-12">
       <section className="bg-white p-5 rounded-3xl border border-slate-100 shadow-sm flex flex-col gap-4">
         <div className="flex items-center gap-3">
           <div className="p-2 bg-teal-50 text-teal-700 rounded-xl">
@@ -311,11 +311,11 @@ export default function AgendaPage() {
                             <span className="text-xs font-extrabold text-slate-800 truncate">
                               {e.titulo}
                             </span>
-                            <span className="text-[9px] font-extrabold uppercase px-2 py-0.5 rounded-full border bg-slate-50 text-slate-600 border-slate-200">
+                            <span className="text-xs font-extrabold uppercase px-2 py-0.5 rounded-full border bg-slate-50 text-slate-700 border-slate-200">
                               {ETIQUETA_TIPO[e.tipo]}
                             </span>
                             <span
-                              className={`text-[9px] font-extrabold uppercase px-2 py-0.5 rounded-full border ${COLOR_ESTADO[e.estado]}`}
+                              className={`text-xs font-extrabold uppercase px-2 py-0.5 rounded-full border ${COLOR_ESTADO[e.estado]}`}
                             >
                               {ETIQUETA_ESTADO[e.estado]}
                             </span>

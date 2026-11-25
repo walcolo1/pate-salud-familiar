@@ -1,10 +1,17 @@
-import { CLAVE_HOJAS_POR_CUENTA } from './hojaPorCuenta';
+import {
+  CLAVE_GRUPOS_POR_CUENTA,
+  CLAVE_HOJAS_POR_CUENTA,
+  agregarOActivarGrupo,
+} from './hojaPorCuenta';
 import { describe, it, expect, vi } from 'vitest';
 import {
   purgarPersistenciaLocal,
+  purgarCacheClinicaEnBloqueo,
   debeEliminarse,
   CLAVES_PRESERVADAS,
 } from './purgaLocal';
+import { CLAVE_COLA, CLAVE_COLA_LEGADA } from './colaDuradera';
+import { CLAVE_TICKET } from './ticketSesion';
 import {
   CLAVE_PREFERENCIAS,
   CLAVE_DEVICE_ID,
@@ -57,15 +64,14 @@ function escenarioCompleto() {
 }
 
 describe('debeEliminarse', () => {
-  it('preserva exactamente las cinco claves permitidas', () => {
+  it('preserva exactamente las seis claves permitidas (incluyendo pate:grupos:v2)', () => {
     expect(debeEliminarse(CLAVE_PREFERENCIAS)).toBe(false);
     expect(debeEliminarse(CLAVE_DEVICE_ID)).toBe(false);
     expect(debeEliminarse(CLAVE_MIGRACION)).toBe(false);
     expect(debeEliminarse(CLAVE_SESION_FAMILIAR)).toBe(false);
-    // Bloque M2 · la hoja de cada cuenta, por huella: sin ella, la segunda
-    // cuenta de un navegador perdería su hoja en cada cierre de sesión.
     expect(debeEliminarse(CLAVE_HOJAS_POR_CUENTA)).toBe(false);
-    expect(CLAVES_PRESERVADAS.size).toBe(5);
+    expect(debeEliminarse(CLAVE_GRUPOS_POR_CUENTA)).toBe(false);
+    expect(CLAVES_PRESERVADAS.size).toBe(6);
   });
 
   it('elimina cualquier clave de la app no preservada', () => {
@@ -217,33 +223,112 @@ describe('purgarPersistenciaLocal', () => {
   });
 });
 
-describe('Bloque H · la cola de cambios sin enviar', () => {
-  const COLA = 'pate:cola:v1';
-  const LOTE = JSON.stringify({
-    version: 1,
-    lotes: [{ id: 'l1', creadoEn: '2026-09-25T10:00:00.000Z', mutaciones: [{ tabla: 'CITAS', accion: 'ESCRIBIR', fila: { id: 'c1' } }] }],
+describe('Bloque H + Fase 3 · la cola de cambios sin enviar (pate:cola:v3 y legado v1)', () => {
+  const LOTE_V3 = JSON.stringify({
+    version: 3,
+    sal: '0123456789abcdef0123456789abcdef',
+    lotes: [
+      {
+        id: 'l1',
+        cuenta: 'h-cuenta',
+        backend: 'h-backend',
+        creadoEn: '2026-09-25T10:00:00.000Z',
+        mutaciones: [{ tabla: 'CITAS', accion: 'ESCRIBIR', fila: { id: 'c1' } }],
+      },
+    ],
   });
 
-  it('no es una clave preservada: una purga normal la borra', () => {
-    // Solo se llega a una purga normal sin pendientes, o tras descartarlos
-    // explícitamente en el diálogo de cierre. En los dos casos, fuera.
-    expect(CLAVES_PRESERVADAS.has(COLA)).toBe(false);
-    const { store, datos } = almacenFalso({ [COLA]: LOTE });
+  it('no es una clave preservada: una purga normal borra pate:cola:v3 y pate:cola:v1', () => {
+    expect(CLAVES_PRESERVADAS.has(CLAVE_COLA)).toBe(false);
+    expect(CLAVES_PRESERVADAS.has(CLAVE_COLA_LEGADA)).toBe(false);
+    const { store, datos } = almacenFalso({ [CLAVE_COLA]: LOTE_V3 });
     purgarPersistenciaLocal(store);
-    expect(datos.has(COLA)).toBe(false);
+    expect(datos.has(CLAVE_COLA)).toBe(false);
   });
 
-  it('un cierre que nadie ha confirmado la conserva, con su valor intacto', () => {
-    const { store, datos } = almacenFalso({ [COLA]: LOTE, 'pate-salud-state:x': '{}' });
+  it('un cierre que nadie ha confirmado conserva pate:cola:v3 intacta y borra la caché clínica', () => {
+    const { store, datos } = almacenFalso({
+      [CLAVE_COLA]: LOTE_V3,
+      'pate:cache:v2:0123456789abcdef0123456789ab:fedcba9876543210fedcba987654': '{"members":[]}',
+    });
     purgarPersistenciaLocal(store, { conservarCola: true });
-    expect(datos.get(COLA)).toBe(LOTE);
-    // El resto del expediente se va igual.
-    expect(datos.has('pate-salud-state:x')).toBe(false);
+    expect(datos.get(CLAVE_COLA)).toBe(LOTE_V3);
+    expect(datos.has('pate:cache:v2:0123456789abcdef0123456789ab:fedcba9876543210fedcba987654')).toBe(false);
   });
 
   it('conservar no es un escondite: lo que no es una cola válida se borra', () => {
-    const { store, datos } = almacenFalso({ [COLA]: '{"members":[{"documentNumber":"10203040"}]}' });
+    const { store, datos } = almacenFalso({ [CLAVE_COLA]: '{"members":[{"documentNumber":"10203040"}]}' });
     purgarPersistenciaLocal(store, { conservarCola: true });
-    expect(datos.has(COLA)).toBe(false);
+    expect(datos.has(CLAVE_COLA)).toBe(false);
+  });
+});
+
+describe('Fase 3 · preservación validada de pate:grupos:v2 y purga en lockSession', () => {
+  const LOTE_PENDIENTE = JSON.stringify({
+    version: 3,
+    sal: '0123456789abcdef0123456789abcdef',
+    lotes: [
+      {
+        id: 'l-offline',
+        cuenta: 'h-cuenta',
+        backend: 'h-backend',
+        creadoEn: '2026-09-25T10:00:00.000Z',
+        mutaciones: [{ tabla: 'CITAS', accion: 'ESCRIBIR', fila: { id: 'c-off' } }],
+      },
+    ],
+  });
+
+  it('conserva pate:grupos:v2 sano en signOut pero lo purga si contiene correos o URLs inválidas', () => {
+    const sano = almacenFalso();
+    agregarOActivarGrupo(sano.store, 'sub-ficticio-1', {
+      urlBackend: BACKEND,
+      aliasFamilia: 'Familia Norte',
+      rolUltimo: 'TITULAR',
+    });
+    purgarPersistenciaLocal(sano.store);
+    expect(sano.datos.has(CLAVE_GRUPOS_POR_CUENTA)).toBe(true);
+
+    const contaminado = almacenFalso({
+      [CLAVE_GRUPOS_POR_CUENTA]: '{"v":2,"sal":"0123456789abcdef","cuentas":{"correo@example.invalid":[]}}',
+    });
+    purgarPersistenciaLocal(contaminado.store);
+    expect(contaminado.datos.has(CLAVE_GRUPOS_POR_CUENTA)).toBe(false);
+  });
+
+  it('purgarCacheClinicaEnBloqueo borra pate:cache:v2:* y pate-salud-state:* sin leerlas y preserva sesión, bloqueo, grupos y cola pendiente', () => {
+    const claveCacheA = 'pate:cache:v2:0123456789abcdef0123456789ab:fedcba9876543210fedcba987654';
+    const claveCacheB = 'pate:cache:v2:0123456789abcdef0123456789ab:1111111111111111111111111111';
+    const { store, datos } = almacenFalso({
+      [claveCacheA]: '{"members":[{"documentNumber":"10203040"}]}',
+      [claveCacheB]: '{"members":[{"documentNumber":"99887766"}]}',
+      'pate-salud-state:legado': '{"members":[]}',
+      'pate_salud_active_user': '{"email":"ficticio@example.invalid"}',
+      [CLAVE_TICKET]: '{"v":2,"tickets":{}}',
+      'pate:bloqueo:v1': '1700000000000',
+      [CLAVE_COLA]: LOTE_PENDIENTE,
+      [CLAVE_PREFERENCIAS]: '{"autoLockMinutes":15}',
+    });
+    agregarOActivarGrupo(store, 'sub-ficticio-1', { urlBackend: BACKEND });
+
+    const espia = vi.spyOn(store, 'getItem');
+    const r = purgarCacheClinicaEnBloqueo(store);
+
+    expect(datos.has(claveCacheA)).toBe(false);
+    expect(datos.has(claveCacheB)).toBe(false);
+    expect(datos.has('pate-salud-state:legado')).toBe(false);
+    expect(datos.has('pate_salud_active_user')).toBe(false);
+
+    // No llamó getItem sobre ninguna instantánea clínica eliminada
+    const leidas = new Set(espia.mock.calls.map((c) => c[0]));
+    expect(leidas.has(claveCacheA)).toBe(false);
+    expect(leidas.has(claveCacheB)).toBe(false);
+    espia.mockRestore();
+
+    // Preserva sesión, bloqueo, grupos y cola offline pendiente
+    expect(datos.has(CLAVE_TICKET)).toBe(true);
+    expect(datos.has('pate:bloqueo:v1')).toBe(true);
+    expect(datos.has(CLAVE_GRUPOS_POR_CUENTA)).toBe(true);
+    expect(datos.get(CLAVE_COLA)).toBe(LOTE_PENDIENTE);
+    expect(r.errores).toEqual([]);
   });
 });

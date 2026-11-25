@@ -28,7 +28,7 @@ type Filtro = 'ACTIVAS' | 'INACTIVAS' | 'TODAS';
 
 export default function MascotasPage() {
   const router = useRouter();
-  const { user, isLoading, members, pets, petVaccines, addPet, updatePet, setPetActiva } = useApp();
+  const { user, isLoading, members, pets, petVaccines, addPet, updatePet, setPetActiva, capacidades } = useApp();
   const confirmar = useConfirmacion();
 
   const [formularioAbierto, setFormularioAbierto] = useState(false);
@@ -101,7 +101,7 @@ export default function MascotasPage() {
   const titular = responsables[0]?.id ?? '';
 
   return (
-    <div className="flex flex-col gap-6 select-none pb-12">
+    <div className="flex flex-col gap-6 pb-12">
       <section className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
         <div>
           <h1 className="text-xl font-black text-slate-900 tracking-tight">Mascotas</h1>
@@ -111,7 +111,7 @@ export default function MascotasPage() {
               : `${activas} ${activas === 1 ? 'activa' : 'activas'} · ${todas.length} en total`}
           </p>
         </div>
-        {responsables.length > 0 && (
+        {responsables.length > 0 && capacidades.puedeGestionarMiembros && (
           <button
             type="button"
             onClick={abrirNueva}
@@ -128,7 +128,7 @@ export default function MascotasPage() {
           icono={Users}
           titulo="Primero, un familiar"
           descripcion="Cada mascota está a cargo de alguien de la familia. Registra al menos un familiar y vuelve aquí."
-          accion={{ tipo: 'enlace', etiqueta: 'Agregar familiar', href: '/members/new' }}
+          accion={capacidades.puedeGestionarMiembros ? { tipo: 'enlace', etiqueta: 'Agregar familiar', href: '/members/new' } : undefined}
         />
       ) : (
         <>
@@ -170,6 +170,7 @@ export default function MascotasPage() {
               mascotas={visibles}
               vacunas={petVaccines ?? []}
               responsableDe={(id) => nombreDe.get(id) ?? null}
+              puedeEditar={capacidades.puedeEscribirClinico}
               onNueva={abrirNueva}
               onEditar={(m) => {
                 setEditando(m);

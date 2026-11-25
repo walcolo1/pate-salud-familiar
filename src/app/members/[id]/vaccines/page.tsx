@@ -20,7 +20,8 @@ export default function VaccinesPage() {
   const router = useRouter();
   const params = useParams();
   const id = params.id as string;
-  const { user, members, vaccines, addVaccine, isLoading } = useApp();
+  const { user, members, vaccines, addVaccine, isLoading, capacidades } = useApp();
+  const puedeEscribir = capacidades.puedeEscribirClinico;
 
   const [showAddForm, setShowAddForm] = useState(false);
 
@@ -87,23 +88,25 @@ export default function VaccinesPage() {
     .sort((a, b) => new Date(b.dateApplied).getTime() - new Date(a.dateApplied).getTime());
 
   return (
-    <div className="flex flex-col gap-6 select-none pb-12">
+    <div className="flex flex-col gap-6 pb-12">
       
       {/* Navigation Header */}
-      <section className="flex justify-end items-center">
-        <button
-          onClick={() => setShowAddForm(true)}
-          className="flex items-center gap-2 bg-teal-700 hover:bg-teal-800 active:bg-teal-900 text-white font-extrabold text-xs px-4 py-2.5 rounded-xl shadow-md active:translate-y-0.5 transition-all duration-200"
-        >
-          <Plus className="h-4 w-4" />
-          <span>Registrar vacuna</span>
-        </button>
-      </section>
+      {puedeEscribir && (
+        <section className="flex justify-end items-center">
+          <button
+            onClick={() => setShowAddForm(true)}
+            className="flex items-center gap-2 bg-teal-700 hover:bg-teal-800 active:bg-teal-900 text-white font-extrabold text-sm px-4 py-2.5 rounded-xl shadow-md active:translate-y-0.5 transition-all duration-200"
+          >
+            <Plus className="h-4 w-4" />
+            <span>Registrar vacuna</span>
+          </button>
+        </section>
+      )}
 
       {/* Header Info */}
       <section className="bg-white p-5 rounded-3xl border border-slate-100 shadow-sm">
-        <h3 className="font-extrabold text-slate-800 text-base leading-tight mb-1">Esquema de Vacunación de {member.fullName.split(' ')[0]}</h3>
-        <p className="text-xs font-semibold text-slate-500">Cartilla digital de inmunización, dosificaciones y refuerzos.</p>
+        <h3 className="font-extrabold text-slate-900 text-base leading-tight mb-1">Esquema de Vacunación de {member.fullName.split(' ')[0]}</h3>
+        <p className="text-sm font-semibold text-slate-600">Cartilla digital de inmunización, dosificaciones y refuerzos.</p>
       </section>
 
       {/* Vaccines List */}
@@ -113,7 +116,7 @@ export default function VaccinesPage() {
             icono={Syringe}
             titulo="Sin dosis registradas"
             descripcion="Registra vacunas de control o refuerzos aplicados con el botón superior."
-            accion={{ tipo: 'boton', etiqueta: 'Registrar vacuna', onClick: () => setShowAddForm(true) }}
+            accion={puedeEscribir ? { tipo: 'boton', etiqueta: 'Registrar vacuna', onClick: () => setShowAddForm(true) } : undefined}
           />
         ) : (
           memberVaccines.map((vac) => (

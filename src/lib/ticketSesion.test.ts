@@ -17,7 +17,8 @@ import {
   verificarTicket,
 } from './autenticacion';
 import { SesionGoogle, tokenFalsoParaPruebas, type PuertoTicket } from './sesionGoogle';
-import { CLAVE_TICKET, leerTicketGuardado, puertoTicket } from './ticketSesion';
+import { CLAVE_TICKET, CLAVE_TICKET_LEGADO, leerTicketGuardado, puertoTicket } from './ticketSesion';
+import { CLAVE_GRUPOS_POR_CUENTA } from './registroGrupos';
 import { debeEliminarse } from './purgaLocal';
 import { ACCIONES } from './router';
 
@@ -27,7 +28,7 @@ const firmador = (clave: string) => (texto: string) =>
 
 const FIRMAR = firmador('clave-de-pruebas');
 const AHORA = Date.UTC(2026, 9, 17, 12, 0, 0);
-const TITULAR = 'walter.colorado@gmail.com';
+const TITULAR = 'titular.ficticio@example.invalid';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Servidor (lo que se genera a Autenticacion.gs)
@@ -53,11 +54,13 @@ describe('ticket de sesión · servidor', () => {
     const carga = cargaDeTicket(ticket);
     expect(Object.keys(carga ?? {}).sort()).toEqual(['exp', 'h', 'iat', 'v']);
     const legible = Buffer.from(ticket.slice(PREFIJO_TICKET.length).split('.')[0], 'base64url').toString();
-    expect(legible).not.toMatch(/walter|colorado|gmail|@/i);
+    expect(legible).not.toMatch(/titular|ficticio|example|invalid|@/i);
   });
 
   it('la huella no depende de los alias de Gmail', () => {
-    expect(huellaDeCorreo('Walter.Colorado+eps@gmail.com', FIRMAR)).toBe(huellaDeCorreo(TITULAR, FIRMAR));
+    expect(huellaDeCorreo('Usuaria.Ficticia+eps@gmail.com', FIRMAR)).toBe(
+      huellaDeCorreo('usuariaficticia@gmail.com', FIRMAR),
+    );
   });
 
   it('otra clave no lo verifica', () => {
@@ -347,33 +350,106 @@ function almacen(datos: Record<string, string> = {}) {
   };
 }
 
-describe('ticket de sesión · almacén del navegador', () => {
+describe('ticket de sesión · almacén del navegador (pate:sesion:v2 particionado)', () => {
   const URL = 'https://script.google.com/macros/s/AKfycbFALSO0123456789abcdefgh/exec';
+  const URL_B = 'https://script.google.com/macros/s/AKfycbOTRAFAMILIA0123456789ab/exec';
+  const SUB_1 = 'sub-ficticio-0001';
+  const SUB_2 = 'sub-ficticio-0002';
 
-  it('guarda solo el ticket, con versión, bajo una clave que la purga se lleva', () => {
+  it('guarda solo el ticket bajo pate:sesion:v2 particionado por (huellaCuenta, huellaBackend)', () => {
     const a = almacen();
-    const p = puertoTicket({ almacen: () => a });
+    const p = puertoTicket({ almacen: () => a, sub: () => SUB_1, url: () => URL });
     const { ticket } = emitirTicket(TITULAR, FIRMAR, AHORA);
     p.guardar(ticket);
-    expect(Object.keys(a.datos)).toEqual([CLAVE_TICKET]);
-    expect(JSON.parse(a.datos[CLAVE_TICKET])).toEqual({ v: 1, t: ticket });
-    expect(a.datos[CLAVE_TICKET]).not.toMatch(/walter|colorado|gmail|@/i);
+
+    expect(a.datos[CLAVE_TICKET]).toBeDefined();
+    expect(a.datos[CLAVE_GRUPOS_POR_CUENTA]).toBeDefined();
+    const mapa = JSON.parse(a.datos[CLAVE_TICKET]) as { v: number; tickets: Record<string, string> };
+    expect(mapa.v).toBe(2);
+    const clavesParticion = Object.keys(mapa.tickets);
+    expect(clavesParticion).toHaveLength(1);
+    expect(clavesParticion[0]).toMatch(/^[0-9a-f]{28}:[0-9a-f]{28}$/);
+    expect(mapa.tickets[clavesParticion[0]]).toBe(ticket);
+    expect(a.datos[CLAVE_TICKET]).not.toMatch(/titular|ficticio|sub-ficticio|AKfycb|@/i);
     expect(debeEliminarse(CLAVE_TICKET)).toBe(true);
     expect(p.leer()).toBe(ticket);
     p.borrar();
-    expect(a.datos).toEqual({});
+    expect(a.datos[CLAVE_TICKET]).toBeUndefined();
+  });
+
+  it('aísla tickets entre 2 familias del mismo sub y entre 2 cuentas Google en el mismo navegador', () => {
+    const a = almacen();
+    const tFamA = emitirTicket('titular.a@example.invalid', firmador('clave-fam-a'), AHORA).ticket;
+    const tFamB = emitirTicket('cuidador.b@example.invalid', firmador('clave-fam-b'), AHORA).ticket;
+    const tSub2 = emitirTicket('visitante@example.invalid', firmador('clave-fam-a'), AHORA).ticket;
+
+    const pSub1FamA = puertoTicket({ almacen: () => a, sub: () => SUB_1, url: () => URL });
+    const pSub1FamB = puertoTicket({ almacen: () => a, sub: () => SUB_1, url: () => URL_B });
+    const pSub2FamA = puertoTicket({ almacen: () => a, sub: () => SUB_2, url: () => URL });
+
+    pSub1FamA.guardar(tFamA);
+    pSub1FamB.guardar(tFamB);
+    pSub2FamA.guardar(tSub2);
+
+    expect(pSub1FamA.leer()).toBe(tFamA);
+    expect(pSub1FamB.leer()).toBe(tFamB);
+    expect(pSub2FamA.leer()).toBe(tSub2);
+
+    // Borrar el ticket de la Familia B no invalida el de la Familia A ni el de otra cuenta
+    pSub1FamB.borrar();
+    expect(pSub1FamB.leer()).toBeNull();
+    expect(pSub1FamA.leer()).toBe(tFamA);
+    expect(pSub2FamA.leer()).toBe(tSub2);
+  });
+
+  it('sincronizarContexto() alterna Familia A → B → A sin perder ni mezclar tickets en disco', async () => {
+    reloj.ahora = AHORA;
+    const a = almacen();
+    let urlActiva = URL;
+    const tFamA = emitirTicket(TITULAR, firmador('fam-a'), AHORA).ticket;
+    const tFamB = emitirTicket(TITULAR, firmador('fam-b'), AHORA).ticket;
+
+    const p = puertoTicket({ almacen: () => a, sub: () => SUB_1, url: () => urlActiva });
+    p.guardar(tFamA);
+    urlActiva = URL_B;
+    p.guardar(tFamB);
+
+    urlActiva = URL;
+    const { s } = sesion(p);
+    expect(await s.idToken()).toBe(tFamA);
+
+    urlActiva = URL_B;
+    s.sincronizarContexto();
+    expect(await s.idToken()).toBe(tFamB);
+
+    urlActiva = URL;
+    s.sincronizarContexto();
+    expect(await s.idToken()).toBe(tFamA);
+  });
+
+  it('migra pate:sesion:v1 heredado una sola vez y elimina la clave vieja', () => {
+    const { ticket } = emitirTicket(TITULAR, FIRMAR, AHORA);
+    const a = almacen({ [CLAVE_TICKET_LEGADO]: JSON.stringify({ v: 1, t: ticket }) });
+
+    expect(leerTicketGuardado(a, SUB_1, URL)).toBe(ticket);
+    expect(a.datos[CLAVE_TICKET_LEGADO]).toBeUndefined();
+    expect(a.datos[CLAVE_TICKET]).toBeDefined();
+    // La otra familia NO hereda el ticket migrado a la primera
+    expect(leerTicketGuardado(a, SUB_1, URL_B)).toBeNull();
   });
 
   it('no guarda nada que no sea un ticket, como un id_token', () => {
     const a = almacen();
-    puertoTicket({ almacen: () => a }).guardar(tokenFalsoParaPruebas(AHORA));
-    expect(a.datos).toEqual({});
+    puertoTicket({ almacen: () => a, sub: () => SUB_1, url: () => URL }).guardar(tokenFalsoParaPruebas(AHORA));
+    expect(a.datos[CLAVE_TICKET]).toBeUndefined();
   });
 
   it('lo que no tiene forma de ticket no se lee', () => {
-    expect(leerTicketGuardado(almacen({ [CLAVE_TICKET]: 'basura' }))).toBeNull();
-    expect(leerTicketGuardado(almacen({ [CLAVE_TICKET]: JSON.stringify({ v: 1, t: 'eyJ.a.b' }) }))).toBeNull();
-    expect(leerTicketGuardado(null)).toBeNull();
+    expect(leerTicketGuardado(almacen({ [CLAVE_TICKET]: 'basura' }), SUB_1, URL)).toBeNull();
+    expect(
+      leerTicketGuardado(almacen({ [CLAVE_TICKET]: JSON.stringify({ v: 2, tickets: { x: 'eyJ.a.b' } }) }), SUB_1, URL),
+    ).toBeNull();
+    expect(leerTicketGuardado(null, SUB_1, URL)).toBeNull();
   });
 
   it('canjea contra abrirSesion con la credencial como idToken', async () => {

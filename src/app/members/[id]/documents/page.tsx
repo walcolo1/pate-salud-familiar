@@ -10,18 +10,17 @@ import { useApp } from '@/context/AppContext';
 import { 
   Plus, 
   FileText, 
-  CloudCheck, 
   Cloud, 
-  Download, 
+  Eye,
   Trash2, 
   Save, 
-  Activity, 
   Loader2,
   AlertCircle,
   CheckCircle2,
   ExternalLink
 } from 'lucide-react';
 import { DocumentType } from '@/domain/models';
+import { documentoTieneContenidoAbrible, esUrlDriveHistoricaSegura } from '@/lib/documentosProxy';
 
 const docTypeMap: Record<DocumentType, string> = {
   PDF: 'Archivo PDF',
@@ -42,13 +41,13 @@ export default function DocumentsPage() {
     members, 
     documents, 
     uploadDocument, 
+    abrirDocumento,
     deleteDocument, 
     driveSyncEnabled,
     isLoading,
     driveStatus,
     driveError,
-    shareDocumentWithMember,
-    revokeDocumentShare
+    capacidades,
   } = useApp();
 
   const [showAddForm, setShowAddForm] = useState(false);
@@ -97,60 +96,30 @@ export default function DocumentsPage() {
     
     switch (driveStatus) {
       case 'connecting':
-        return {
-          title: 'Conectando con Drive',
-          description: 'Estableciendo conexión con Google Drive...',
-          isPending: true
-        };
-      case 'authorizing':
-        return {
-          title: 'Esperando permiso',
-          description: 'Por favor, autoriza el acceso a Google Drive en la ventana emergente...',
-          isPending: true
-        };
       case 'subiendo':
         return {
-          title: 'Subiendo archivo',
-          description: 'Transfiriendo el archivo clínico a tu cuenta de Google Drive...',
+          title: 'Resguardando documento',
+          description: 'Validando archivo y guardándolo de forma privada en el expediente familiar…',
           isPending: true
         };
       case 'subido':
         return {
           title: 'Subido correctamente',
-          description: '¡El documento ha sido guardado y sincronizado con éxito en tu Google Drive!',
+          description: 'El documento quedó resguardado de forma privada en el expediente familiar.',
           isPending: false,
           isSuccess: true
         };
       case 'error':
-        const isAccessDenied = driveError && (
-          driveError.toLowerCase().includes('access_denied') || 
-          driveError.toLowerCase().includes('403') ||
-          driveError.toLowerCase().includes('tester')
-        );
-        const isAuthError = isAccessDenied || (driveError && (
-          driveError.toLowerCase().includes('denegado') || 
-          driveError.toLowerCase().includes('auth') || 
-          driveError.toLowerCase().includes('permission') || 
-          driveError.toLowerCase().includes('popup') || 
-          driveError.toLowerCase().includes('oauth') ||
-          driveError.toLowerCase().includes('cancel')
-        ));
-        
-        let errorDesc = driveError || 'Ocurrió un problema durante la carga del documento.';
-        if (isAccessDenied) {
-          errorDesc = 'La cuenta no está autorizada como tester en Google Cloud. Agrega este correo en OAuth Test Users y vuelve a intentar.';
-        }
-
         return {
-          title: isAuthError ? 'Error de autorización' : 'Error de subida',
-          description: errorDesc,
+          title: 'No se pudo subir el documento',
+          description: driveError || 'Ocurrió un problema durante la transferencia con la hoja familiar.',
           isPending: false,
           isError: true
         };
       default:
         return {
           title: 'Procesando',
-          description: 'Preparando archivo...',
+          description: 'Preparando archivo…',
           isPending: true
         };
     }
@@ -186,18 +155,20 @@ export default function DocumentsPage() {
     .sort((a, b) => new Date(b.uploadedAt).getTime() - new Date(a.uploadedAt).getTime());
 
   return (
-    <div className="flex flex-col gap-6 select-none pb-12">
+    <div className="flex flex-col gap-6 pb-12">
       
       {/* Navigation Header */}
-      <section className="flex justify-end items-center">
-        <button
-          onClick={() => setShowAddForm(true)}
-          className="flex items-center gap-2 bg-teal-700 hover:bg-teal-800 active:bg-teal-900 text-white font-extrabold text-xs px-4 py-2.5 rounded-xl shadow-md active:translate-y-0.5 transition-all duration-200"
-        >
-          <Plus className="h-4 w-4" />
-          <span>Subir documento</span>
-        </button>
-      </section>
+      {capacidades.puedeCrearOEditarRegistros && (
+        <section className="flex justify-end items-center">
+          <button
+            onClick={() => setShowAddForm(true)}
+            className="flex items-center gap-2 bg-teal-700 hover:bg-teal-800 active:bg-teal-900 text-white font-extrabold text-xs px-4 py-2.5 rounded-xl shadow-md active:translate-y-0.5 transition-all duration-200"
+          >
+            <Plus className="h-4 w-4" />
+            <span>Subir documento</span>
+          </button>
+        </section>
+      )}
 
       {/* Header Info */}
       <section className="bg-white p-5 rounded-3xl border border-slate-100 shadow-sm">
@@ -212,7 +183,11 @@ export default function DocumentsPage() {
             icono={FileText}
             titulo="No hay documentos guardados"
             descripcion="Sube fórmulas de medicamentos o reportes de laboratorio. Se guardarán de forma privada en tu espacio de Google Drive."
-            accion={{ tipo: 'boton', etiqueta: 'Subir documento', onClick: () => setShowAddForm(true) }}
+            accion={
+              capacidades.puedeCrearOEditarRegistros
+                ? { tipo: 'boton', etiqueta: 'Subir documento', onClick: () => setShowAddForm(true) }
+                : undefined
+            }
           />
         ) : (
           memberDocs.map((doc) => (
@@ -259,51 +234,39 @@ export default function DocumentsPage() {
                   )}
                 </div>
 
-                {member.email && doc.syncStatus === 'SYNCED' && (
-                  <div className="flex items-center gap-1.5 mr-1">
-                    {doc.shareStatus === 'SHARED' ? (
-                      <div className="flex items-center gap-1.5">
-                        <span className="text-[8px] font-extrabold bg-blue-50 text-blue-600 border border-blue-100 px-2 py-0.5 rounded-full uppercase leading-none">
-                          Compartido
-                        </span>
-                        <button
-                          onClick={() => revokeDocumentShare(doc.id)}
-                          className="text-[9px] font-black text-rose-700 hover:text-rose-800 bg-rose-50 border border-rose-100 px-2.5 py-0.5 rounded-xl transition-all duration-200"
-                          title={`Revocar acceso a ${doc.sharedWithEmail}`}
-                        >
-                          Revocar
-                        </button>
-                      </div>
-                    ) : (
-                      <button
-                        onClick={() => shareDocumentWithMember(doc.id, member.email!)}
-                        className="text-[9px] font-black text-teal-700 hover:text-teal-800 bg-teal-50 border border-teal-100 px-2.5 py-0.5 rounded-xl transition-all duration-200"
-                      >
-                        Compartir
-                      </button>
-                    )}
-                  </div>
+                {documentoTieneContenidoAbrible(doc) && (
+                  <button
+                    type="button"
+                    onClick={() => void abrirDocumento(doc)}
+                    className="flex items-center gap-1 rounded-xl border border-teal-100 bg-teal-50 px-2.5 py-1.5 text-[10px] font-extrabold text-teal-800 transition-colors hover:bg-teal-100"
+                    aria-label={`Ver o descargar ${doc.fileName}`}
+                  >
+                    <Eye className="h-3.5 w-3.5" />
+                    <span>Ver</span>
+                  </button>
                 )}
 
-                {doc.driveUrl && (
+                {capacidades.rolReal === 'TITULAR' && esUrlDriveHistoricaSegura(doc.driveUrl) && !doc.driveFileId && (
                   <a 
                     href={doc.driveUrl}
                     target="_blank"
-                    rel="noreferrer"
+                    rel="noopener noreferrer"
                     className="p-2 hover:bg-teal-50 text-slate-500 hover:text-teal-700 rounded-xl transition-all duration-200"
-                    title="Abrir en Google Drive"
+                    title="Abrir respaldo histórico en Google Drive"
                   >
                     <ExternalLink className="h-4.5 w-4.5" />
                   </a>
                 )}
 
-                <button 
-                  onClick={() => deleteDocument(doc.id)}
-                  aria-label={`Eliminar documento ${doc.fileName}`}
-                  className="p-2 hover:bg-rose-50 text-slate-500 hover:text-rose-500 rounded-xl transition-all duration-200"
-                >
-                  <Trash2 className="h-4.5 w-4.5" />
-                </button>
+                {capacidades.puedeCrearOEditarRegistros && (
+                  <button 
+                    onClick={() => deleteDocument(doc.id)}
+                    aria-label={`Eliminar documento ${doc.fileName}`}
+                    className="p-2 hover:bg-rose-50 text-slate-500 hover:text-rose-500 rounded-xl transition-all duration-200"
+                  >
+                    <Trash2 className="h-4.5 w-4.5" />
+                  </button>
+                )}
               </div>
             </div>
           ))
@@ -329,14 +292,9 @@ export default function DocumentsPage() {
               <div>
                 <h4 className="text-sm font-extrabold text-slate-800 mb-1">{info.title}</h4>
                 <p className="text-xs text-slate-500 px-2 leading-relaxed">{info.description}</p>
-                {info.isError && driveError && (
-                  <p className="text-[10px] text-slate-500 bg-slate-50 p-2 rounded-xl mt-2 font-mono break-all max-h-24 overflow-y-auto">
-                    {driveError}
-                  </p>
-                )}
                 {info.isError && (
-                  <p className="text-[9px] text-amber-700 font-bold mt-2">
-                    ⚠ Nota: El documento se guardó localmente como respaldo.
+                  <p className="text-[10px] text-slate-600 font-semibold mt-2">
+                    No se guardó ningún archivo incompleto. Revisa el formato (PDF, JPG, PNG o WebP hasta 10 MB) e inténtalo de nuevo.
                   </p>
                 )}
               </div>
@@ -364,12 +322,12 @@ export default function DocumentsPage() {
         <form onSubmit={handleUpload} className="flex flex-col gap-4">
           {/* File Selection */}
           <div className="flex flex-col gap-1.5">
-            <label htmlFor="doc-seleccionar-archivo-pdf-jpg-png" className="text-[10px] font-extrabold text-slate-700 uppercase">Seleccionar Archivo (PDF, JPG, PNG)</label>
+            <label htmlFor="doc-seleccionar-archivo-pdf-jpg-png" className="text-[10px] font-extrabold text-slate-700 uppercase">Seleccionar Archivo (PDF, JPG, PNG, WebP · máx. 10 MB)</label>
             <input
               id="doc-seleccionar-archivo-pdf-jpg-png"
               type="file"
               required
-              accept=".pdf,.png,.jpg,.jpeg"
+              accept=".pdf,.png,.jpg,.jpeg,.webp"
               onChange={(e) => {
                 const file = e.target.files?.[0] || null;
                 setSelectedFile(file);

@@ -1,6 +1,12 @@
 import { describe, it, expect, vi } from 'vitest';
-import { comprobarYRegistrar, MENSAJES_REGISTRO } from './registroBackend';
+import {
+  comprobarYRegistrar,
+  evaluarCompatibilidadDespliegue,
+  MENSAJES_REGISTRO,
+  VERSIONES_CONTRATO_COMPATIBLES,
+} from './registroBackend';
 import { CLAVE_SESION_FAMILIAR } from './invitacionEntrante';
+import { grupoActivoDeCuenta } from './registroGrupos';
 import { VERSION_CONTRATO } from './router';
 import { VERSION_ESQUEMA } from './esquemaHoja';
 
@@ -133,5 +139,67 @@ describe('los mensajes', () => {
 
   it('el del despliegue viejo dice cómo arreglarlo', () => {
     expect(MENSAJES_REGISTRO.DESPLIEGUE_ANTIGUO).toMatch(/versión nueva/i);
+  });
+});
+
+describe('Fase 5 · política de compatibilidad retroactiva', () => {
+  it('acepta hojas con versión compatible anterior (e7) sin bloquear con DESPLIEGUE_ANTIGUO y marca requiereActualizacion', async () => {
+    expect(VERSIONES_CONTRATO_COMPATIBLES).toContain('e7');
+    expect(VERSIONES_CONTRATO_COMPATIBLES).toContain('e8');
+
+    expect(evaluarCompatibilidadDespliegue('e8', VERSION_ESQUEMA)).toEqual({
+      compatible: true,
+      requiereActualizacion: false,
+    });
+    expect(evaluarCompatibilidadDespliegue('e7', VERSION_ESQUEMA)).toEqual({
+      compatible: true,
+      requiereActualizacion: true,
+    });
+    expect(evaluarCompatibilidadDespliegue('e6', VERSION_ESQUEMA)).toEqual({
+      compatible: false,
+      requiereActualizacion: false,
+    });
+
+    const a = almacen();
+    const r = await comprobarYRegistrar(URL_BUENA, {
+      fetch: responde({ ok: true, data: { version: 'e7', esquema: VERSION_ESQUEMA } }),
+      almacen: a,
+      sub: 'sub-titular-retro-01',
+    });
+
+    expect(r).toEqual({
+      ok: true,
+      version: 'e7',
+      esquema: VERSION_ESQUEMA,
+      requiereActualizacion: true,
+    });
+    const grupo = grupoActivoDeCuenta(a, 'sub-titular-retro-01');
+    expect(grupo?.urlBackend).toBe(URL_BUENA);
+    expect(grupo?.versionBackend).toBe('e7');
+    expect(grupo?.requiereActualizacion).toBe(true);
+  });
+
+  it('cuando el titular actualiza su hoja a la versión actual (e8), desaparece la marca requiereActualizacion', async () => {
+    const a = almacen();
+    await comprobarYRegistrar(URL_BUENA, {
+      fetch: responde({ ok: true, data: { version: 'e7', esquema: VERSION_ESQUEMA } }),
+      almacen: a,
+      sub: 'sub-titular-retro-02',
+    });
+    const rActual = await comprobarYRegistrar(URL_BUENA, {
+      fetch: responde({ ok: true, data: { version: VERSION_CONTRATO, esquema: VERSION_ESQUEMA } }),
+      almacen: a,
+      sub: 'sub-titular-retro-02',
+    });
+
+    expect(rActual).toEqual({
+      ok: true,
+      version: VERSION_CONTRATO,
+      esquema: VERSION_ESQUEMA,
+      requiereActualizacion: false,
+    });
+    const grupo = grupoActivoDeCuenta(a, 'sub-titular-retro-02');
+    expect(grupo?.versionBackend).toBe(VERSION_CONTRATO);
+    expect(grupo?.requiereActualizacion).toBeUndefined();
   });
 });

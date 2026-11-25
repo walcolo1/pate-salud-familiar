@@ -21,7 +21,8 @@ export default function CheckupsPage() {
   const router = useRouter();
   const params = useParams();
   const id = params.id as string;
-  const { user, members, checkups, addCheckup, isLoading } = useApp();
+  const { user, members, checkups, addCheckup, isLoading, capacidades } = useApp();
+  const puedeEscribir = capacidades.puedeEscribirClinico;
 
   const [showAddForm, setShowAddForm] = useState(false);
   
@@ -84,23 +85,25 @@ export default function CheckupsPage() {
     .sort((a, b) => new Date(b.scheduledDate).getTime() - new Date(a.scheduledDate).getTime());
 
   return (
-    <div className="flex flex-col gap-6 select-none pb-12">
+    <div className="flex flex-col gap-6 pb-12">
       
       {/* Navigation Header */}
-      <section className="flex justify-end items-center">
-        <button
-          onClick={() => setShowAddForm(true)}
-          className="flex items-center gap-2 bg-teal-700 hover:bg-teal-800 active:bg-teal-900 text-white font-extrabold text-xs px-4 py-2.5 rounded-xl shadow-md active:translate-y-0.5 transition-all duration-200"
-        >
-          <Plus className="h-4 w-4" />
-          <span>Registrar control</span>
-        </button>
-      </section>
+      {puedeEscribir && (
+        <section className="flex justify-end items-center">
+          <button
+            onClick={() => setShowAddForm(true)}
+            className="flex items-center gap-2 bg-teal-700 hover:bg-teal-800 active:bg-teal-900 text-white font-extrabold text-sm px-4 py-2.5 rounded-xl shadow-md active:translate-y-0.5 transition-all duration-200"
+          >
+            <Plus className="h-4 w-4" />
+            <span>Registrar control</span>
+          </button>
+        </section>
+      )}
 
       {/* Header Info */}
       <section className="bg-white p-5 rounded-3xl border border-slate-100 shadow-sm">
-        <h3 className="font-extrabold text-slate-800 text-base leading-tight mb-1">Controles Periódicos de {member.fullName.split(' ')[0]}</h3>
-        <p className="text-xs font-semibold text-slate-500">Controles preventivos, físicos y chequeos de rutina.</p>
+        <h3 className="font-extrabold text-slate-900 text-base leading-tight mb-1">Controles Periódicos de {member.fullName.split(' ')[0]}</h3>
+        <p className="text-sm font-semibold text-slate-600">Controles preventivos, físicos y chequeos de rutina.</p>
       </section>
 
       {/* Checkups List */}
@@ -110,7 +113,7 @@ export default function CheckupsPage() {
             icono={HeartPulse}
             titulo="Sin controles registrados"
             descripcion="Agrega chequeos odontológicos, pediátricos o controles generales con el botón de programar."
-            accion={{ tipo: 'boton', etiqueta: 'Registrar control', onClick: () => setShowAddForm(true) }}
+            accion={puedeEscribir ? { tipo: 'boton', etiqueta: 'Registrar control', onClick: () => setShowAddForm(true) } : undefined}
           />
         ) : (
           memberCheckups.map((chk) => (
@@ -145,9 +148,9 @@ export default function CheckupsPage() {
 
               {/* Results */}
               {chk.results && (
-                <div className="p-3 bg-slate-50/50 rounded-xl">
-                  <span className="text-[9px] text-slate-500 font-extrabold block leading-none mb-1 uppercase">Resultados y Hallazgos</span>
-                  <p className="text-xs text-slate-600 font-semibold leading-relaxed">{chk.results}</p>
+                <div className="p-3 bg-slate-50 rounded-xl">
+                  <span className="text-xs text-slate-600 font-extrabold block leading-none mb-1 uppercase">Resultados y Hallazgos</span>
+                  <p className="text-sm text-slate-700 font-semibold leading-relaxed">{chk.results}</p>
                 </div>
               )}
             </div>

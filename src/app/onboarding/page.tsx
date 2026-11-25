@@ -46,13 +46,13 @@ export default function OnboardingPage() {
   const Icon = steps[currentStep].icon;
 
   return (
-    <div className="min-h-screen flex flex-col justify-between p-8 bg-slate-50 font-sans select-none">
+    <div className="min-h-screen flex flex-col justify-between p-8 bg-slate-50 font-sans">
       
       {/* Skip Button */}
       <div className="flex justify-end">
         <button 
           onClick={() => router.push('/login')}
-          className="text-sm font-bold text-slate-500 hover:text-slate-600 transition-colors"
+          className="text-sm font-bold text-slate-700 hover:text-slate-900 transition-colors"
         >
           Saltar tutorial
         </button>
@@ -67,10 +67,10 @@ export default function OnboardingPage() {
 
         {/* Text */}
         <div className="flex flex-col gap-3">
-          <h2 className="text-2xl font-black text-slate-800 leading-tight transition-all duration-300">
+          <h2 className="text-2xl font-black text-slate-900 leading-tight transition-all duration-300">
             {steps[currentStep].title}
           </h2>
-          <p className="text-sm text-slate-500 leading-relaxed">
+          <p className="text-sm text-slate-700 leading-relaxed font-semibold">
             {steps[currentStep].description}
           </p>
         </div>

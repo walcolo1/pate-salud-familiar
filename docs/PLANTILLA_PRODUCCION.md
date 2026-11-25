@@ -13,28 +13,23 @@ limpia y **nunca se ejecuta**.
 
 ## La URL oficial
 
-> **Pendiente.** Aquí va el enlace `/copy` de la plantilla maestra en cuanto se
-> arme. A diferencia de los identificadores de las hojas de prueba —que están
-> en un fichero ignorado por git— **este enlace sí es público**: es lo que se
-> le da a cada titular.
+> La guía completa de despliegue en producción (GCP `In production`, Vercel, servicios avanzados `Drive` v3 y `Calendar` v3, actualización `e7`→`e8` y validación en vivo) vive en [`../DESPLIEGUE_MANUAL.md`](../DESPLIEGUE_MANUAL.md).
+> La URL `/copy` real de tu plantilla maestra se configura exclusivamente en la variable de entorno `NEXT_PUBLIC_PLANTILLA_URL` en Vercel (nunca con enlaces personales en el código).
 
 ```
-Enlace /copy: https://docs.google.com/spreadsheets/d/1eMuQxdZdt525IXryR-8PalRmuw243LlPnkO7T-L68fs/copy
-Armada el:    2026-09-19 · actualizada el 2026-10-18 (Bloque M)
-Versión:      e7 · esquema 6 · 22 pestañas · 12 ficheros consolidados · 8 ámbitos
+Enlace /copy: https://docs.google.com/spreadsheets/d/<ID_PLANTILLA_MAESTRA>/copy
+Versión:      e8 · esquema 6 · 22 pestañas · 12 ficheros consolidados · 8 ámbitos · Drive v3 + Calendar v3
 ```
 
 ---
 
-## Paso 1 · Generar el consolidado
+## Paso 1 · Generar y verificar el consolidado
 
 ```bash
-node scripts/consolidar-gs.mjs
+node scripts/generar-gs.mjs --revisar
 ```
 
-Escribe `apps-script/dist/Pate.gs`: los doce ficheros de la plantilla en uno,
-3 523 líneas. No se versiona — es una derivada de ficheros que sí están en el
-repositorio.
+Genera y comprueba `apps-script/dist/Pate.gs`: los doce ficheros de la plantilla en un único archivo autónomo (~6 078 líneas) junto a `apps-script/plantilla/appsscript.json`. No se versionan datos personales ni URLs privadas.
 
 **Se niega a escribir** si encuentra cualquiera de estas dos cosas:
 

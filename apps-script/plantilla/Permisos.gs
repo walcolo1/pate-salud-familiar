@@ -114,6 +114,11 @@ var VERBOS = {
         especie: 'CUALQUIERA',
         descripcion: 'Adjuntar un documento al expediente.',
     },
+    SINCRONIZAR_CALENDARIO_TITULAR: {
+        ambito: 'PACIENTE',
+        especie: 'CUALQUIERA',
+        descripcion: 'Crear o actualizar eventos de citas en el calendario principal del titular.',
+    },
     ESCRIBIR_MEDICACION: {
         ambito: 'PACIENTE',
         especie: 'CUALQUIERA',
@@ -188,6 +193,7 @@ var MATRIZ_PERMISOS = {
         'ESCRIBIR_CONTROL',
         'LEER_DOCUMENTO',
         'SUBIR_DOCUMENTO',
+        'SINCRONIZAR_CALENDARIO_TITULAR',
         'ESCRIBIR_MEDICACION',
         'MARCAR_DOSIS',
         'ESCRIBIR_ORDEN',

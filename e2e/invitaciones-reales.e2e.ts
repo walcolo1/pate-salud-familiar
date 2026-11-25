@@ -32,6 +32,19 @@ async function simularHoja(page: Page, opciones: { falloInvitar?: string } = {})
       accesos.push({ email: String(cuerpo.payload?.email), rol: String(cuerpo.payload?.rol), pacientes: String(cuerpo.payload?.pacientes), estado: 'PENDIENTE' });
     }
     const datos: Record<string, unknown> = {
+      leerExpediente: {
+        esquema: 6,
+        revision: 1,
+        familia: { familiaId: 'fam-e2e', nombre: 'Familia Sintetica' },
+        miAcceso: {
+          email: 'sesion-e2e@example.invalid',
+          rol: 'TITULAR',
+          alcanceTotal: true,
+          pacientesPermitidos: [],
+          pacientePropio: null,
+        },
+        tablas: { PACIENTES: [['m-ana', 'HUMANO', 'Ana Prueba', 'CHILD', 'ACTIVE', '', '', '', '', '']] },
+      },
       exportar: {
         esquema: 6,
         revision: 1,
@@ -39,7 +52,12 @@ async function simularHoja(page: Page, opciones: { falloInvitar?: string } = {})
       },
       obtenerRevision: { revision: 1 },
       listarPacientes: { filas: [], revision: 1 },
-      invitar: { invitada: true, expiraEn: 7 },
+      invitar: {
+        invitada: true,
+        expiraEn: 7,
+        enlace: `http://127.0.0.1:3100/invitacion?t=${'f'.repeat(64)}&backend=${encodeURIComponent(BACKEND)}`,
+        correoEnviado: true,
+      },
       listarAccesos: { accesos },
     };
     await ruta.fulfill({
@@ -51,32 +69,29 @@ async function simularHoja(page: Page, opciones: { falloInvitar?: string } = {})
   return enviados;
 }
 
-async function entrarConHoja(page: Page) {
-  await entrarComoSesionRealSimulada(page);
-  await page.evaluate((url) => {
-    const b64 = (t: string) => btoa(t).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-    const ahora = Date.now();
-    const carga = { v: 1, h: 'huella-sintetica-de-pruebas-0123456789', iat: ahora, exp: ahora + 29 * 24 * 3600 * 1000 };
-    localStorage.setItem('pate:familia:v1', url);
-    localStorage.setItem('pate:sesion:v1', JSON.stringify({ v: 1, t: 'pt1.' + b64(JSON.stringify(carga)) + '.firma' }));
-  }, BACKEND);
+async function entrarConHojaYIrAAjustes(page: Page) {
+  await entrarComoSesionRealSimulada(page, { urlBackend: BACKEND, conTicket: true });
+  await page.getByRole('link', { name: 'Ajustes' }).first().click();
+  await page.waitForURL('**/settings**', { timeout: 15_000 });
 }
 
 test.describe('Invitaciones reales', () => {
   test('I1 · la lista de Ajustes es la de la hoja, e invitar llega al /exec con el origen', async ({ page }) => {
     await bloquearGoogle(page);
     const enviados = await simularHoja(page);
-    await entrarConHoja(page);
-    await page.goto('/settings#invitaciones');
+    await entrarConHojaYIrAAjustes(page);
 
     const tarjeta = page.locator('#invitaciones');
     await expect(tarjeta.getByText('eva@example.com')).toBeVisible({ timeout: 25_000 });
 
-    await tarjeta.getByLabel('Correo Electrónico').fill('nueva@example.com');
-    await tarjeta.getByLabel('Asociar a Familiar').selectOption({ label: 'Ana Prueba' });
-    await tarjeta.getByRole('button', { name: 'Enviar Invitación' }).click();
+    await tarjeta.getByLabel('Correo Gmail de quien invitas').fill('nueva@example.com');
+    await tarjeta.getByLabel('Qué puede hacer (rol)').selectOption('MEMBER');
+    await tarjeta.getByLabel('Ficha humana de esta persona').selectOption({ label: 'Ana Prueba' });
+    await tarjeta.getByRole('button', { name: 'Crear y enviar invitación' }).click();
 
-    await expect(tarjeta.getByText('nueva@example.com')).toBeVisible({ timeout: 15_000 });
+    await expect(tarjeta.getByText('nueva@example.com', { exact: true })).toBeVisible({ timeout: 15_000 });
+    await expect(tarjeta.getByRole('button', { name: 'Copiar enlace' })).toBeVisible();
+    await expect(tarjeta.getByRole('link', { name: 'Enviar por WhatsApp' })).toBeVisible();
     const invitar = enviados.find((e) => e.accion === 'invitar');
     expect(invitar?.payload.email).toBe('nueva@example.com');
     expect(invitar?.payload.rol).toBe('MIEMBRO');
@@ -87,14 +102,14 @@ test.describe('Invitaciones reales', () => {
   test('I2 · si la hoja la rechaza, se dice en castellano y no como un código', async ({ page }) => {
     await bloquearGoogle(page);
     await simularHoja(page, { falloInvitar: 'ERROR_DESPACHO' });
-    await entrarConHoja(page);
-    await page.goto('/settings#invitaciones');
+    await entrarConHojaYIrAAjustes(page);
 
     const tarjeta = page.locator('#invitaciones');
-    await expect(tarjeta.getByLabel('Asociar a Familiar')).toBeVisible({ timeout: 25_000 });
-    await tarjeta.getByLabel('Correo Electrónico').fill('nueva@example.com');
-    await tarjeta.getByLabel('Asociar a Familiar').selectOption({ label: 'Ana Prueba' });
-    await tarjeta.getByRole('button', { name: 'Enviar Invitación' }).click();
+    await expect(tarjeta.getByLabel('Correo Gmail de quien invitas')).toBeVisible({ timeout: 25_000 });
+    await tarjeta.getByLabel('Correo Gmail de quien invitas').fill('nueva@example.com');
+    await tarjeta.getByLabel('Qué puede hacer (rol)').selectOption('MEMBER');
+    await tarjeta.getByLabel('Ficha humana de esta persona').selectOption({ label: 'Ana Prueba' });
+    await tarjeta.getByRole('button', { name: 'Crear y enviar invitación' }).click();
 
     await expect(tarjeta.getByText(/el correo no salió/)).toBeVisible({ timeout: 15_000 });
     await expect(tarjeta).not.toContainText('ERROR_DESPACHO');
@@ -103,8 +118,7 @@ test.describe('Invitaciones reales', () => {
   test('I3 · Ajustes ofrece copiar el enlace directo de la hoja', async ({ page }) => {
     await bloquearGoogle(page);
     await simularHoja(page);
-    await entrarConHoja(page);
-    await page.goto('/settings');
+    await entrarConHojaYIrAAjustes(page);
     await expect(
       page.locator('#hoja-familiar').getByRole('button', { name: 'Copiar enlace para otro dispositivo' }),
     ).toBeVisible({ timeout: 25_000 });

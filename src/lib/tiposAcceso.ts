@@ -48,7 +48,18 @@ export interface FamilyInvitation {
   familyId: string;
   /** Normalizado a minúsculas. */
   invitedEmail: string;
+  /** Primer identificador (compatibilidad) o `*` si tiene alcance total. */
   invitedMemberId: string;
+  /** Fase 4 · Valor completo de `ACCESO.pacientes_asignados` (`*` o `id1,id2,…`). */
+  pacientesAsignados?: string;
+  /** Fase 4 · Lista íntegra de IDs (humanos y/o mascotas) sin truncar. */
+  assignedPatientIds?: string[];
+  /** Fase 4 · `true` cuando el acceso tiene alcance total (`*`). */
+  alcanceTotal?: boolean;
+  /** Fase 4 · Ficha humana propia (`ACCESO.paciente_propio`), nunca mascota. */
+  pacientePropio?: string | null;
+  /** Fase 4 · Último acceso registrado en `ACCESO.ultimo_acceso`. */
+  ultimoAcceso?: string | null;
   role: FamilyRole;
   status: 'PENDING' | 'ACCEPTED' | 'EXPIRED' | 'REVOKED';
   token: string;
@@ -57,6 +68,22 @@ export interface FamilyInvitation {
   acceptedAt: string | null;
   acceptedByUid: string | null;
   createdBy: string;
+}
+
+/** Fase 4 · Alcance explícito al invitar o cambiar el rol de un familiar. */
+export interface OpcionesAlcanceAcceso {
+  /** `*` para toda la familia o lista separada por comas de IDs (personas y/o mascotas). */
+  pacientes: string;
+  /** ID de ficha humana propia (para `MEMBER` o cuando aplica). Nunca una mascota. */
+  pacientePropio?: string;
+}
+
+/** Fase 4 · Resultado devuelto exclusivamente al `TITULAR` al crear una invitación. */
+export interface ResultadoCreacionInvitacion {
+  email: string;
+  enlace: string | null;
+  correoEnviado: boolean;
+  expiraEn: number;
 }
 
 /**

@@ -26,6 +26,13 @@
 /** Cuánto espera el cerrojo antes de rendirse, en milisegundos. */
 var ESPERA_CERROJO_MS = 10000;
 
+/** Instancia de hoja compartida durante una misma ejecución de `doPost`. */
+var HOJA_ABIERTA_EN_CURSO_ = null;
+
+function limpiarCacheHojaEnCurso_() {
+  HOJA_ABIERTA_EN_CURSO_ = null;
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Lectura
 // ─────────────────────────────────────────────────────────────────────────────
@@ -104,22 +111,41 @@ function emailTitular_(hoja) {
 }
 
 function abrirHoja_() {
+  if (HOJA_ABIERTA_EN_CURSO_) return HOJA_ABIERTA_EN_CURSO_;
   var id = PropertiesService.getScriptProperties().getProperty(CLAVE_ID_HOJA);
   if (!id) {
     registrarDenegacion_('sin ID_HOJA: la instalación no terminó');
     throw new Error(ERROR_ACCESO);
   }
-  return SpreadsheetApp.openById(id);
+  HOJA_ABIERTA_EN_CURSO_ = SpreadsheetApp.openById(id);
+  return HOJA_ABIERTA_EN_CURSO_;
+}
+
+/** Mapa `id -> { id, tipo, activo }` colapsado desde `PACIENTES`. */
+function pacientesEnHoja_(hoja) {
+  var pestana = hoja.getSheetByName('PACIENTES');
+  var encabezados = encabezadosDe('PACIENTES') || [];
+  if (!pestana || pestana.getLastRow() < 2) return {};
+  var filas = pestana.getRange(2, 1, pestana.getLastRow() - 1, pestana.getLastColumn()).getValues();
+  return pacientesDesdeFilas(filas, encabezados);
 }
 
 /**
- * Anota el último acceso de alguien.
+ * Anota el último acceso de alguien, espaciado con `CacheService` para que el
+ * sondeo periódico y las lecturas frecuentes no gasten escrituras en `ACCESO`.
  *
- * No bloquea la respuesta ni la tumba si falla: es un dato de conveniencia, y
+ * No bloquea la respuesta ni la tumba si falla: es un dato de trazabilidad y
  * perderlo no debe costarle la petición a un familiar.
  */
 function registrarAcceso(emailNormalizado) {
   try {
+    var email = normalizarEmail(emailNormalizado);
+    if (!email) return;
+
+    var cache = CacheService.getScriptCache();
+    var clave = claveUltimoAcceso(email);
+    if (cache.get(clave)) return;
+
     var hoja = abrirHoja_();
     var pestana = hoja.getSheetByName('ACCESO');
     if (!pestana || pestana.getLastRow() < 2) return;
@@ -129,10 +155,12 @@ function registrarAcceso(emailNormalizado) {
     var colUltimo = encabezados.indexOf('ultimo_acceso');
     if (colEmail === -1 || colUltimo === -1) return;
 
+    var ahora = new Date().toISOString();
     var correos = pestana.getRange(2, colEmail + 1, pestana.getLastRow() - 1, 1).getValues();
     for (var i = 0; i < correos.length; i++) {
-      if (normalizarEmail(correos[i][0]) !== emailNormalizado) continue;
-      pestana.getRange(i + 2, colUltimo + 1).setValue(new Date().toISOString());
+      if (normalizarEmail(correos[i][0]) !== email) continue;
+      pestana.getRange(i + 2, colUltimo + 1).setValue(sanitizarCeldaHoja(ahora));
+      cache.put(clave, ahora, INTERVALO_ULTIMO_ACCESO_SEGUNDOS);
       return;
     }
   } catch (err) {
@@ -190,7 +218,43 @@ function mutarAcceso(operacion, datos, accesoSolicitante) {
     var pestana = hoja.getSheetByName('ACCESO');
     if (!pestana) throw new Error(ERROR_ACCESO);
 
-    var resultado = escribirMutacion_(pestana, operacion, objetivo, datos || {});
+    var carga = datos || {};
+    if (operacion === 'INVITAR' || operacion === 'CAMBIAR_ROL') {
+      var actual = filaDeAccesoPorCorreo_(pestana, objetivo);
+      var alcance = validarAlcance(
+        {
+          rol: carga.rol,
+          pacientes:
+            carga.pacientes !== undefined
+              ? carga.pacientes
+              : actual
+                ? actual.pacientes
+                : '',
+          pacientePropio:
+            carga.pacientePropio !== undefined
+              ? carga.pacientePropio
+              : actual && operacion === 'CAMBIAR_ROL'
+                ? actual.pacientePropio
+                : '',
+        },
+        pacientesEnHoja_(hoja),
+      );
+      if (!alcance.ok) {
+        registrarDenegacion_('alcance rechazado: ' + alcance.error);
+        throw new Error('PAYLOAD: ' + alcance.error);
+      }
+      carga = {
+        email: carga.email,
+        rol: carga.rol,
+        pacientes: alcance.pacientes,
+        pacientePropio: alcance.pacientePropio,
+        tokenHash: carga.tokenHash,
+        tokenExpira: carga.tokenExpira,
+        invitadoPor: carga.invitadoPor,
+      };
+    }
+
+    var resultado = escribirMutacion_(pestana, operacion, objetivo, carga);
 
     // La versión sube SIEMPRE que se haya tocado la hoja, aunque la operación
     // no cambiara nada visible: es más barato invalidar de más que dejar viva
@@ -201,14 +265,39 @@ function mutarAcceso(operacion, datos, accesoSolicitante) {
       String(siguienteVersion(propiedades.getProperty(CLAVE_VERSION_ACCESO))),
     );
 
-    // La auditoría registra la acción y a quién afectó, nunca el token de
-    // invitación ni nada clínico.
-    auditar_('ACCESO_' + operacion, 'OK', objetivo);
+    // La auditoría registra quién ejecutó la mutación y a quién afectó, nunca
+    // el token de invitación ni nada clínico.
+    auditar_(
+      'ACCESO_' + operacion,
+      'OK',
+      objetivo,
+      accesoSolicitante && accesoSolicitante.email ? accesoSolicitante.email : '',
+      'ACCESO',
+      objetivo,
+    );
 
     return resultado;
   } finally {
     cerrojo.releaseLock();
   }
+}
+
+/** Busca el alcance actual de una fila de `ACCESO` para `CAMBIAR_ROL` parcial. */
+function filaDeAccesoPorCorreo_(pestana, objetivo) {
+  var encabezados = encabezadosDe('ACCESO') || [];
+  if (pestana.getLastRow() < 2) return null;
+  var col = {};
+  for (var i = 0; i < encabezados.length; i++) col[encabezados[i]] = i;
+  var filas = pestana.getRange(2, 1, pestana.getLastRow() - 1, encabezados.length).getValues();
+  for (var j = 0; j < filas.length; j++) {
+    if (normalizarEmail(filas[j][col.email]) === objetivo) {
+      return {
+        pacientes: String(filas[j][col.pacientes_asignados] || ''),
+        pacientePropio: String(filas[j][col.paciente_propio] || ''),
+      };
+    }
+  }
+  return null;
 }
 
 /** Escribe la fila. Presupone cerrojo tomado y mutación ya validada. */
@@ -244,12 +333,13 @@ function escribirMutacion_(pestana, operacion, objetivo, datos) {
     nueva[col.token_expira] = datos.tokenExpira || '';
     nueva[col.invitado_por] = datos.invitadoPor || '';
     nueva[col.fecha_alta] = ahora;
+    var limpia = sanitizarFilaHoja(nueva);
 
     // Reinvitar a alguien que ya figura reescribe su fila en vez de añadir una
     // segunda: dos filas con el mismo correo harían que el rol dependiera de
     // cuál se encontrara primero.
-    if (indice === -1) pestana.appendRow(nueva);
-    else pestana.getRange(indice + 2, 1, 1, encabezados.length).setValues([nueva]);
+    if (indice === -1) pestana.appendRow(limpia);
+    else pestana.getRange(indice + 2, 1, 1, encabezados.length).setValues([limpia]);
     return { creada: indice === -1 };
   }
 
@@ -269,9 +359,12 @@ function escribirMutacion_(pestana, operacion, objetivo, datos) {
   }
 
   if (operacion === 'CAMBIAR_ROL') {
-    pestana.getRange(numeroFila, col.rol + 1).setValue(datos.rol);
+    pestana.getRange(numeroFila, col.rol + 1).setValue(sanitizarCeldaHoja(datos.rol));
     if (typeof datos.pacientes === 'string') {
-      pestana.getRange(numeroFila, col.pacientes_asignados + 1).setValue(datos.pacientes);
+      pestana.getRange(numeroFila, col.pacientes_asignados + 1).setValue(sanitizarCeldaHoja(datos.pacientes));
+    }
+    if (typeof datos.pacientePropio === 'string') {
+      pestana.getRange(numeroFila, col.paciente_propio + 1).setValue(sanitizarCeldaHoja(datos.pacientePropio));
     }
     return { cambiada: true };
   }

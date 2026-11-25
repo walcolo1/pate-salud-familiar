@@ -48,7 +48,7 @@ export default function CentroMascotaPage() {
   const params = useParams<{ petId: string }>();
   const petId = params?.petId ?? '';
   const app = useApp();
-  const { user, isLoading, pets, members, petWeights, petVaccines, petModules, exams, examResults, documents, invitations, currentUserRole, origenDatos } = app;
+  const { user, isLoading, pets, members, petWeights, petVaccines, petModules, exams, examResults, documents, invitations, capacidades, origenDatos } = app;
 
   // Enlace directo a un módulo: /mascotas/<id>#vacunas
   const [pestana, setPestana] = useState<Pestana>(() => {
@@ -110,8 +110,8 @@ export default function CentroMascotaPage() {
   }
 
   const responsable = members.find((m) => m.id === mascota.memberId);
-  const puedeEditar = currentUserRole !== 'VIEWER';
-  const esTitular = currentUserRole === 'FAMILY_ADMIN';
+  const puedeEditar = capacidades.puedeEscribirClinico;
+  const esTitular = capacidades.puedeAdministrarAccesos;
   const meses = mascota.fechaNacimiento ? mesesEntre(mascota.fechaNacimiento, hoy) : null;
   const estado = mascota.ficha?.estado ?? (mascota.activo ? 'ACTIVO' : 'ADOPTADO');
 
@@ -168,7 +168,7 @@ export default function CentroMascotaPage() {
             tabIndex={pestana === p.id ? 0 : -1}
             onClick={() => setPestana(p.id)}
             onKeyDown={(e) => teclado(e, i)}
-            className={`h-9 shrink-0 whitespace-nowrap rounded-xl px-3 text-[11px] font-extrabold ${
+            className={`h-10 shrink-0 whitespace-nowrap rounded-xl px-3.5 text-xs font-extrabold ${
               pestana === p.id ? 'bg-teal-700 text-white' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
             }`}
           >
@@ -201,6 +201,7 @@ export default function CentroMascotaPage() {
               documentos={datos.docs}
               puedeEditar={puedeEditar}
               onGuardar={(e) => app.addPetVaccine({ petId: mascota.id, ...e })}
+              onAbrirDocumento={(d) => void app.abrirDocumento(d)}
             />
           )}
           {pestana === p.id && p.id === 'preventiva' && (
@@ -252,6 +253,7 @@ export default function CentroMascotaPage() {
               onSubirDocumento={async (archivo, categoria, descripcion) => {
                 await app.uploadDocument(mascota.id, { fileName: archivo.name, fileType: categoria, description: descripcion || undefined }, archivo);
               }}
+              onAbrirDocumento={(d) => void app.abrirDocumento(d)}
             />
           )}
         </div>

@@ -1,50 +1,52 @@
 /**
- * La sesión persistente, del lado del navegador
+ * Tickets de sesión persistentes particionados (`pate:sesion:v2`) — Fase 3
  * ════════════════════════════════════════════════════════════════════════════
  *
- * `sesionGoogle.ts` sabe cuándo usar un ticket y cuándo pedir otro, pero no
- * toca ni el almacén ni la red: los dos entran por `PuertoTicket`. Aquí está
- * ese puerto.
+ * Almacena los tickets firmados por cada backend (`pt1.<carga>.<firma>`) bajo
+ * un mapa indexado por `${huellaCuenta}:${huellaBackend}`:
  *
- * QUÉ SE GUARDA, Y QUÉ NO
- * ───────────────────────
- * Se guarda **solo el ticket**: una cadena opaca que firma el backend de la
- * familia con una clave que nunca sale de allí. Su carga es la huella HMAC de
- * la cuenta, la fecha de emisión y la de caducidad. **Ni correo, ni nombre, ni
- * `sub`**, y el `id_token` de Google sigue sin guardarse en ningún sitio. Hay
- * una prueba que lo fija.
- *
- * Un ticket robado vale lo que vale en la familia que lo emitió, y deja de
- * valer en cuanto la cuenta sale de `ACCESO` o se rota `SESION_SECRETO`. El
- * cierre de sesión lo borra (la purga se lleva todo lo que empieza por
- * `pate`).
+ *   · Alternar entre Familia A y Familia B con la misma cuenta, o entre dos
+ *     cuentas de Google en el mismo navegador, conserva cada ticket en su
+ *     propia ranura sin mezclarlos ni invalidarlos.
+ *   · Cero correos, cero `sub` y cero URLs `/exec` en claro en `pate:sesion:v2`.
+ *   · Migra y elimina de inmediato cualquier `pate:sesion:v1` heredado.
  */
 
-import { esTicketSesion, cargaDeTicket } from './autenticacion';
-import { urlBackendActual } from './hojaActual';
-import { ErrorBackend, pedir } from './transporteBackend';
+import { cargaDeTicket, esTicketSesion } from './autenticacion';
+import { subActivo, urlBackendActual } from './hojaActual';
+import {
+  claveParticionSincrona,
+  esClaveParticionValida,
+  salDeGrupos,
+} from './registroGrupos';
 import type { PuertoTicket } from './sesionGoogle';
+import { ErrorBackend, pedir } from './transporteBackend';
 
-/** Una sola clave, con versión, como el resto de la aplicación. */
-export const CLAVE_TICKET = 'pate:sesion:v1';
+export const CLAVE_TICKET = 'pate:sesion:v2';
+export const CLAVE_TICKET_LEGADO = 'pate:sesion:v1';
 
-/** Lo mínimo de `Storage` que hace falta. Inyectable para las pruebas. */
 export interface AlmacenTicketLike {
   getItem(clave: string): string | null;
   setItem(clave: string, valor: string): void;
   removeItem(clave: string): void;
 }
 
-/**
- * Lo que el backend contesta cuando **no** va a dar un ticket, haga lo que haga
- * el cliente: un backend anterior a esta versión, una cuenta sin acceso, una
- * credencial que no vale. Insistir no cambia nada.
- */
-const RECHAZOS_DEFINITIVOS = ['ACCION_DESCONOCIDA', 'TOKEN_INVALIDO', 'ACCESO_DENEGADO', 'PERMISO_INSUFICIENTE'];
+export interface MapaTicketsV2 {
+  v: 2;
+  tickets: Record<string, string>;
+}
+
+const RECHAZOS_DEFINITIVOS = [
+  'ACCION_DESCONOCIDA',
+  'TOKEN_INVALIDO',
+  'ACCESO_DENEGADO',
+  'PERMISO_INSUFICIENTE',
+];
 
 export interface OpcionesPuerto {
   almacen?: () => AlmacenTicketLike | null;
   url?: () => string | null;
+  sub?: () => string | null;
   fetch?: typeof globalThis.fetch;
 }
 
@@ -57,49 +59,138 @@ function almacenDelNavegador(): AlmacenTicketLike | null {
   }
 }
 
-/** Lee el ticket guardado. Lo que no tenga forma de ticket, no se devuelve. */
-export function leerTicketGuardado(almacen: AlmacenTicketLike | null): string | null {
-  if (!almacen) return null;
-  let crudo: string | null = null;
+function ticketValido(candidato: unknown): string | null {
+  if (typeof candidato !== 'string' || !esTicketSesion(candidato)) return null;
+  return cargaDeTicket(candidato) ? candidato : null;
+}
+
+function leerMapaV2(almacen: AlmacenTicketLike): MapaTicketsV2 {
   try {
-    crudo = almacen.getItem(CLAVE_TICKET);
+    const crudo = almacen.getItem(CLAVE_TICKET);
+    if (!crudo) return { v: 2, tickets: {} };
+    const parsed = JSON.parse(crudo) as Partial<MapaTicketsV2> | null;
+    if (!parsed || parsed.v !== 2 || !parsed.tickets || typeof parsed.tickets !== 'object' || Array.isArray(parsed.tickets)) {
+      return { v: 2, tickets: {} };
+    }
+    const limpios: Record<string, string> = {};
+    for (const [clave, t] of Object.entries(parsed.tickets)) {
+      const validado = ticketValido(t);
+      if (esClaveParticionValida(clave) && validado) {
+        limpios[clave] = validado;
+      }
+    }
+    return { v: 2, tickets: limpios };
   } catch {
-    return null;
-  }
-  if (!crudo) return null;
-  try {
-    const registro = JSON.parse(crudo) as { v?: unknown; t?: unknown } | null;
-    if (!registro || registro.v !== 1 || !esTicketSesion(registro.t)) return null;
-    return cargaDeTicket(registro.t) ? (registro.t as string) : null;
-  } catch {
-    return null;
+    return { v: 2, tickets: {} };
   }
 }
 
+function escribirMapaV2(almacen: AlmacenTicketLike, mapa: MapaTicketsV2): void {
+  try {
+    if (Object.keys(mapa.tickets).length === 0) {
+      almacen.removeItem(CLAVE_TICKET);
+    } else {
+      almacen.setItem(CLAVE_TICKET, JSON.stringify(mapa));
+    }
+  } catch {
+    /* modo privado o cuota llena */
+  }
+}
+
+/**
+ * Si sobrevive un `pate:sesion:v1` de una versión previa, lo migra una sola vez
+ * a la partición activa (solo si `v2` aún no tenía entradas) y borra siempre
+ * `pate:sesion:v1`.
+ */
+function migrarYLImpiarV1(almacen: AlmacenTicketLike, particionActiva: string | null): void {
+  let crudoV1: string | null = null;
+  try {
+    crudoV1 = almacen.getItem(CLAVE_TICKET_LEGADO);
+  } catch {
+    return;
+  }
+  if (crudoV1 === null) return;
+
+  try {
+    const leg = JSON.parse(crudoV1) as { v?: unknown; t?: unknown } | null;
+    const tValido = leg && leg.v === 1 ? ticketValido(leg.t) : null;
+    if (tValido && particionActiva) {
+      const actual = leerMapaV2(almacen);
+      if (Object.keys(actual.tickets).length === 0) {
+        actual.tickets[particionActiva] = tValido;
+        escribirMapaV2(almacen, actual);
+      }
+    }
+  } catch {
+    /* v1 corrupto: igual se elimina */
+  }
+
+  try {
+    almacen.removeItem(CLAVE_TICKET_LEGADO);
+  } catch {
+    /* sin efecto */
+  }
+}
+
+function resolverParticion(
+  almacen: AlmacenTicketLike | null,
+  sub: string | null,
+  url: string | null,
+): string | null {
+  if (!almacen || !sub || !url) return null;
+  const sal = salDeGrupos(almacen);
+  return claveParticionSincrona(sal, sub, url);
+}
+
+/** Lee el ticket de una partición concreta `(sub, url)` (o migra `v1` si procede). */
+export function leerTicketGuardado(
+  almacen: AlmacenTicketLike | null,
+  sub: string | null = subActivo(),
+  url: string | null = urlBackendActual(),
+): string | null {
+  if (!almacen) return null;
+  const particion = resolverParticion(almacen, sub, url);
+  migrarYLImpiarV1(almacen, particion);
+  if (!particion) return null;
+  const mapa = leerMapaV2(almacen);
+  return mapa.tickets[particion] ?? null;
+}
+
 export function puertoTicket(opciones: OpcionesPuerto = {}): PuertoTicket {
-  const almacen = opciones.almacen ?? almacenDelNavegador;
-  const url =
-    opciones.url ?? urlBackendActual;
+  const obtenerAlmacen = opciones.almacen ?? almacenDelNavegador;
+  const obtenerUrl = opciones.url ?? urlBackendActual;
+  const obtenerSub = opciones.sub ?? subActivo;
 
   return {
-    leer: () => leerTicketGuardado(almacen()),
+    leer: () => leerTicketGuardado(obtenerAlmacen(), obtenerSub(), obtenerUrl()),
 
     guardar: (ticket) => {
-      const a = almacen();
-      if (!a || !esTicketSesion(ticket)) return;
-      // Un objeto con versión y el ticket. Nada más: ni quién, ni cuándo entró.
-      a.setItem(CLAVE_TICKET, JSON.stringify({ v: 1, t: ticket }));
+      const a = obtenerAlmacen();
+      const validado = ticketValido(ticket);
+      if (!a || !validado) return;
+      const particion = resolverParticion(a, obtenerSub(), obtenerUrl());
+      migrarYLImpiarV1(a, null);
+      if (!particion) return;
+      const mapa = leerMapaV2(a);
+      mapa.tickets[particion] = validado;
+      escribirMapaV2(a, mapa);
     },
 
     borrar: () => {
-      const a = almacen();
-      if (a) a.removeItem(CLAVE_TICKET);
+      const a = obtenerAlmacen();
+      if (!a) return;
+      migrarYLImpiarV1(a, null);
+      const particion = resolverParticion(a, obtenerSub(), obtenerUrl());
+      if (!particion) return;
+      const mapa = leerMapaV2(a);
+      if (particion in mapa.tickets) {
+        delete mapa.tickets[particion];
+        escribirMapaV2(a, mapa);
+      }
     },
 
     canjear: async (credencial) => {
-      const direccion = url();
-      // Sin hoja registrada todavía (el titular a mitad de la instalación): no
-      // es un rechazo, es «más tarde».
+      const direccion = obtenerUrl();
       if (!direccion) throw new ErrorBackend('SIN_BACKEND', 'sin hoja registrada');
 
       try {
@@ -107,7 +198,7 @@ export function puertoTicket(opciones: OpcionesPuerto = {}): PuertoTicket {
           { url: direccion, idToken: credencial, fetch: opciones.fetch },
           'abrirSesion',
         );
-        return esTicketSesion(data?.ticket) && cargaDeTicket(data?.ticket) ? (data.ticket as string) : null;
+        return ticketValido(data?.ticket);
       } catch (error) {
         const codigo = (error as ErrorBackend | null)?.codigo;
         if (typeof codigo === 'string' && RECHAZOS_DEFINITIVOS.indexOf(codigo) !== -1) return null;

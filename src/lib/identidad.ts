@@ -21,8 +21,8 @@
  * devuelve `null`, que es exactamente lo que `SesionGoogle` sabe manejar.
  */
 
-import { SesionGoogle } from './sesionGoogle';
-import { urlBackendActual } from './hojaActual';
+import { SesionGoogle, sujetoDe } from './sesionGoogle';
+import { registrarProveedorSub, urlBackendActual } from './hojaActual';
 import type { SesionBackend } from './repositorioBackend';
 import { puertoTicket } from './ticketSesion';
 
@@ -55,6 +55,8 @@ export const sesionDeLaAplicacion = new SesionGoogle({
     // el aviso de volver a entrar, que es cuando de verdad pasa algo.
   },
 });
+
+registrarProveedorSub(() => sujetoDe(sesionDeLaAplicacion.credencialEnMemoria));
 
 /** Conecta cómo pedirle a Google una credencial nueva. */
 export function configurarRenovacion(fn: Renovador | null): void {

@@ -90,8 +90,9 @@ test.describe('A7 · cabeceras de seguridad', () => {
     expect(csp).not.toContain('*.googleapis.com');
     expect(csp).not.toContain('firebasestorage');
 
+    expect(csp).not.toContain('www.googleapis.com');
     expect(csp).toContain(
-      "connect-src 'self' https://www.googleapis.com https://accounts.google.com https://script.google.com https://script.googleusercontent.com",
+      "connect-src 'self' https://accounts.google.com https://script.google.com https://script.googleusercontent.com",
     );
   });
 

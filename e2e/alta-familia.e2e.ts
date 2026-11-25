@@ -28,22 +28,12 @@ test.describe('Alta de una familia nueva', () => {
   test('M1 · una cuenta sin acceso ve los dos caminos, no un error', async ({ page }) => {
     await bloquearGoogle(page);
     await hojaQueNoLeConoce(page);
-    await entrarComoSesionRealSimulada(page);
-    // Con credencial (un ticket sintético): sin ella la app ni pregunta a la
-    // hoja, y la hoja nunca llega a decir que esta cuenta no está en ACCESO.
-    await page.evaluate((url) => {
-      const b64 = (t: string) => btoa(t).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-      const ahora = Date.now();
-      const carga = { v: 1, h: 'huella-sintetica-de-pruebas-0123456789', iat: ahora, exp: ahora + 29 * 24 * 3600 * 1000 };
-      localStorage.setItem('pate:familia:v1', url);
-      localStorage.setItem('pate:sesion:v1', JSON.stringify({ v: 1, t: 'pt1.' + b64(JSON.stringify(carga)) + '.firma' }));
-    }, BACKEND);
-    await page.goto('/dashboard');
+    await entrarComoSesionRealSimulada(page, { urlBackend: BACKEND, conTicket: true });
 
-    await expect(page.getByRole('heading', { name: 'Esta cuenta todavía no tiene un expediente aquí' })).toBeVisible({
+    await expect(page.getByRole('heading', { name: /Acceso retirado|Esta cuenta no tiene acceso activo/i })).toBeVisible({
       timeout: 25_000,
     });
-    await expect(page.getByRole('heading', { name: 'Me invitaron' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: /Conectar con un enlace/i })).toBeVisible();
     await expect(page.getByText('No se pudo descargar el expediente')).toHaveCount(0);
 
     await page.getByRole('link', { name: 'Crear el expediente de mi familia' }).click();
@@ -109,15 +99,8 @@ test.describe('Bloque M2 · la hoja de cada cuenta', () => {
     await page.goto(`/login?hoja=${encodeURIComponent(PROPIA)}`);
     await expect(page.getByText('Hoja de la familia conectada desde el enlace.')).toBeVisible({ timeout: 25_000 });
 
-    await entrarComoSesionRealSimulada(page);
-    await page.evaluate(() => {
-      const b64 = (t: string) => btoa(t).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-      const ahora = Date.now();
-      const carga = { v: 1, h: 'huella-sintetica-de-pruebas-0123456789', iat: ahora, exp: ahora + 29 * 24 * 3600 * 1000 };
-      localStorage.setItem('pate:sesion:v1', JSON.stringify({ v: 1, t: 'pt1.' + b64(JSON.stringify(carga)) + '.firma' }));
-    });
     destinos.length = 0;
-    await page.goto('/dashboard');
+    await entrarComoSesionRealSimulada(page, { preservarHoja: true, conTicket: true });
     await expect.poll(() => destinos.length, { timeout: 25_000 }).toBeGreaterThan(0);
     expect(destinos.every((d) => d.startsWith(PROPIA)), destinos.join('\n')).toBe(true);
   });
@@ -125,23 +108,16 @@ test.describe('Bloque M2 · la hoja de cada cuenta', () => {
   test('M6 · sin acceso, Ajustes no dice «Registrada» y abre el campo', async ({ page }) => {
     await bloquearGoogle(page);
     await hojaQueNoLeConoce(page);
-    await entrarComoSesionRealSimulada(page);
-    await page.evaluate((url) => {
-      const b64 = (t: string) => btoa(t).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-      const ahora = Date.now();
-      const carga = { v: 1, h: 'huella-sintetica-de-pruebas-0123456789', iat: ahora, exp: ahora + 29 * 24 * 3600 * 1000 };
-      localStorage.setItem('pate:familia:v1', url);
-      localStorage.setItem('pate:sesion:v1', JSON.stringify({ v: 1, t: 'pt1.' + b64(JSON.stringify(carga)) + '.firma' }));
-    }, BACKEND);
-    await page.goto('/dashboard');
-    await expect(page.getByRole('heading', { name: 'Esta cuenta todavía no tiene un expediente aquí' })).toBeVisible({
+    await entrarComoSesionRealSimulada(page, { urlBackend: BACKEND, conTicket: true });
+    await expect(page.getByRole('heading', { name: /Acceso retirado|Esta cuenta no tiene acceso activo/i })).toBeVisible({
       timeout: 25_000,
     });
 
-    await page.goto('/settings');
+    await page.getByRole('link', { name: 'Ajustes' }).first().click();
+    await page.waitForURL('**/settings**', { timeout: 15_000 });
     const tarjeta = page.locator('#hoja-familiar');
-    await expect(tarjeta.getByText('Sin acceso')).toBeVisible({ timeout: 25_000 });
+    await expect(tarjeta.getByText('Sin acceso').first()).toBeVisible({ timeout: 25_000 });
     await expect(tarjeta.getByText('Registrada')).toHaveCount(0);
-    await expect(tarjeta.getByRole('textbox')).toBeVisible();
+    await expect(tarjeta.getByRole('textbox').first()).toBeVisible();
   });
 });

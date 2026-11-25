@@ -60,3 +60,82 @@ describe('verHoja · la dirección de la hoja, solo para el titular', () => {
     expect(cuerpo).not.toContain('openById');
   });
 });
+
+describe('Fase 1 · cableado real en ficheros .gs escritos a mano', () => {
+  const ACCESO_GS = readFileSync(join(process.cwd(), 'apps-script', 'plantilla', 'Acceso.gs'), 'utf8');
+  const INVITACIONES_GS = readFileSync(
+    join(process.cwd(), 'apps-script', 'plantilla', 'Invitaciones.gs'),
+    'utf8',
+  );
+  const INSTALADOR_GS = readFileSync(
+    join(process.cwd(), 'apps-script', 'plantilla', 'Instalador.gs'),
+    'utf8',
+  );
+
+  it('Router.gs conecta `leerExpediente`, `registrarConsentimiento`, `sanitizarFilaHoja` y `registrarAcceso`', () => {
+    expect(ROUTER_GS).toContain('armarExpedienteLeido(acceso, revisionActual_(), leerPestana_)');
+    expect(ROUTER_GS).toContain("auditar_('CONSENTIMIENTO_LEY_1581'");
+    expect(ROUTER_GS).toContain('sanitizarFilaHoja(fila)');
+    expect(ROUTER_GS).toContain('registrarAcceso(acceso.email)');
+    expect(ROUTER_GS).toContain("auditar_('APLICAR', 'OK', trazaDeLote(mutaciones), acceso.email");
+  });
+
+  it('Acceso.gs reutiliza hoja abierta por petición, valida alcance y audita el actor real', () => {
+    expect(ACCESO_GS).toContain('HOJA_ABIERTA_EN_CURSO_');
+    expect(ACCESO_GS).toContain('validarAlcance(');
+    expect(ACCESO_GS).toContain('accesoSolicitante.email');
+    expect(ACCESO_GS).toContain('claveUltimoAcceso(');
+  });
+
+  it('Invitaciones.gs e Instalador.gs registran actor real y consentimiento Ley 1581', () => {
+    expect(INVITACIONES_GS).toContain(
+      "auditar_('ACCESO_ACEPTAR', 'OK', veredicto.email, veredicto.email",
+    );
+    expect(INVITACIONES_GS).toContain("'CONSENTIMIENTO_LEY_1581'");
+    expect(INSTALADOR_GS).toContain('construirFilaAuditoria(');
+    expect(INSTALADOR_GS).toContain("'CONSENTIMIENTO_LEY_1581'");
+  });
+
+  it('Fase 4 · Invitaciones.gs devuelve enlace único al titular, retira noReply: true e incluye nombre de familia', () => {
+    const ejecutable = INVITACIONES_GS.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(
+      /(^|[^:])\/\/[^\n]*/g,
+      '$1 ',
+    );
+    expect(ejecutable).not.toContain('noReply: true');
+    expect(ejecutable).toContain("extraerResumenFamilia(leerPestana_('CONFIG')).nombre");
+    expect(ejecutable).toContain('cuerpoInvitacion(enlace, nombreFamilia)');
+    expect(ejecutable).toContain('enlace: enlace');
+    expect(ejecutable).toContain('correoEnviado: correoEnviado');
+  });
+});
+
+describe('Fase 2 · proxy soberano de documentos y calendario en Router.gs', () => {
+  it('valida base64 antes de decodificar, verifica magic bytes, impide IDOR y audita el actor real', () => {
+    const posLimpiar = ROUTER_GS.indexOf('limpiarBase64Documento(datos.contenidoBase64)');
+    const posDecodificar = ROUTER_GS.indexOf('Utilities.base64Decode(pre.base64)');
+    expect(posLimpiar).toBeGreaterThan(-1);
+    expect(posDecodificar).toBeGreaterThan(posLimpiar);
+
+    expect(ROUTER_GS).toContain('validarBinarioDocumento(bytes, datos.mime)');
+    expect(ROUTER_GS).toContain('resolverDocumentoAutorizado(');
+    expect(ROUTER_GS).toContain("auditar_(\n      'SUBIR_DOCUMENTO'");
+    expect(ROUTER_GS).toContain("auditar_(\n    'LEER_DOCUMENTO'");
+    expect(ROUTER_GS).toContain('ejecutarSincronizacionCalendario_');
+  });
+
+  it('mantiene los archivos privados en Drive y usa solo los servicios avanzados de mínimo privilegio', () => {
+    // Se inspecciona el código ejecutable sin comentarios: jamás se crean
+    // permisos públicos ni compartidos por archivo en Drive.
+    const codigoEjecutable = ROUTER_GS.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(
+      /(^|[^:])\/\/[^\n]*/g,
+      '$1 ',
+    );
+    expect(codigoEjecutable).not.toContain('Permissions.create');
+    expect(codigoEjecutable).not.toContain('Permissions.insert');
+    expect(codigoEjecutable).not.toContain('setSharing');
+    expect(codigoEjecutable).not.toContain('ANYONE_WITH_LINK');
+    // No usa DriveApp ni CalendarApp (que exigirían scopes amplios `drive` / `calendar`)
+    expect(codigoEjecutable).not.toContain('DriveApp');
+    expect(codigoEjecutable).not.toContain('CalendarApp');
+  });
+});

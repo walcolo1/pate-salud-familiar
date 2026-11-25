@@ -30,6 +30,9 @@
 /** Clave donde se guarda cuándo y cuánto tardó la última instalación. */
 var CLAVE_ULTIMA_INSTALACION = 'ULTIMA_INSTALACION';
 
+/** Clave donde queda constancia de la versión de aviso aceptada por el titular al instalar. */
+var CLAVE_CONSENTIMIENTO_TITULAR = 'CONSENTIMIENTO_LEY_1581_TITULAR';
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Menú
 // ─────────────────────────────────────────────────────────────────────────────
@@ -159,7 +162,19 @@ function instalarConCerrojo_() {
     CLAVE_ULTIMA_INSTALACION,
     JSON.stringify({ cuando: ahoraISO_(), ms: ms, veredicto: resumen.veredicto }),
   );
-  auditar_('INSTALAR', 'OK', JSON.stringify(resumen));
+  auditar_('INSTALAR', 'OK', JSON.stringify(resumen), emailTitular, 'SISTEMA', '');
+
+  if (emailTitular && propiedades.getProperty(CLAVE_CONSENTIMIENTO_TITULAR) !== VERSION_AVISO_DATOS) {
+    auditar_(
+      'CONSENTIMIENTO_LEY_1581',
+      'OK',
+      detalleConsentimientoDatos({ versionAviso: VERSION_AVISO_DATOS }, 'TITULAR'),
+      emailTitular,
+      'ACCESO',
+      emailTitular,
+    );
+    propiedades.setProperty(CLAVE_CONSENTIMIENTO_TITULAR, VERSION_AVISO_DATOS);
+  }
 
   SpreadsheetApp.getActive().toast(
     'Instalación terminada en ' + (ms / 1000).toFixed(1) + ' s',
@@ -223,6 +238,17 @@ function desinstalar() {
 // ─────────────────────────────────────────────────────────────────────────────
 
 /**
+ * Resuelve la URL de la PWA desde `PropertiesService` (`URL_PWA`) usando
+ * `urlPwaEfectiva`, persistiendo el valor por defecto solo si aún no existe.
+ */
+function urlPwaInstalador_(propiedades) {
+  var actual = propiedades.getProperty(CLAVE_URL_PWA);
+  var efectiva = urlPwaEfectiva(actual);
+  if (!actual) propiedades.setProperty(CLAVE_URL_PWA, efectiva);
+  return efectiva;
+}
+
+/**
  * Deja escritas la audiencia (`OAUTH_CLIENT_ID`) y la dirección de la PWA.
  *
  * El Client ID no viaja en la plantilla (E8: va en las propiedades, no en el
@@ -233,10 +259,10 @@ function desinstalar() {
  * @return {string} 'ya estaba' | 'configurado' | 'no se pudo'
  */
 function configurarAplicacion_(propiedades) {
-  if (!propiedades.getProperty(CLAVE_URL_PWA)) propiedades.setProperty(CLAVE_URL_PWA, URL_APP_PATE);
+  var urlPwa = urlPwaInstalador_(propiedades);
   if (propiedades.getProperty(CLAVE_CLIENTE_OAUTH)) return 'ya estaba';
   try {
-    var respuesta = UrlFetchApp.fetch(URL_APP_PATE + RUTA_CONFIGURACION_PUBLICA, {
+    var respuesta = UrlFetchApp.fetch(urlPwa + RUTA_CONFIGURACION_PUBLICA, {
       muteHttpExceptions: true,
       followRedirects: false,
     });
@@ -300,21 +326,22 @@ function despliegueVerificado_() {
 function conectarConLaAplicacion() {
   var propiedades = PropertiesService.getScriptProperties();
   if (!propiedades.getProperty(CLAVE_ID_HOJA)) instalar();
+  var urlPwa = urlPwaInstalador_(propiedades);
   var cliente = configurarAplicacion_(propiedades);
   var ui = SpreadsheetApp.getUi();
   if (cliente === 'no se pudo') {
     ui.alert(
       'Paté',
-      'No se pudo leer la configuración de la aplicación (' + URL_APP_PATE + '). ' +
+      'No se pudo leer la configuración de la aplicación (' + urlPwa + '). ' +
         'Comprueba la conexión y vuelve a intentarlo.',
       ui.ButtonSet.OK,
     );
     return;
   }
   var estado = despliegueVerificado_();
-  var salida = HtmlService.createHtmlOutput(htmlConexion(URL_APP_PATE, estado.url, estado.detectada))
-    .setWidth(500)
-    .setHeight(560);
+  var salida = HtmlService.createHtmlOutput(htmlConexion(urlPwa, estado.url, estado.detectada))
+    .setWidth(520)
+    .setHeight(620);
   ui.showModalDialog(salida, 'Conectar con la aplicación');
 }
 
@@ -329,22 +356,23 @@ function verificarDespliegueDesdeDialogo(url) {
       ok: false,
       mensaje:
         'Esa dirección no responde como Paté. Comprueba que es la URL de la aplicación web de ESTE proyecto, ' +
-        'que la implementación es «Aplicación web» y que su acceso es «Cualquier usuario».',
+        'que la implementación es «Aplicación web» y que su acceso es «Cualquier usuario» (NO «Cualquier usuario con una cuenta de Google»).',
     };
   }
-  PropertiesService.getScriptProperties().setProperty(CLAVE_URL_BACKEND, limpia);
-  return { ok: true, enlace: enlaceDeConexion(URL_APP_PATE, limpia) };
+  var propiedades = PropertiesService.getScriptProperties();
+  propiedades.setProperty(CLAVE_URL_BACKEND, limpia);
+  return { ok: true, enlace: enlaceDeConexion(urlPwaInstalador_(propiedades), limpia) };
 }
 
 /** Desde el diálogo: el enlace de conexión, al correo del titular. */
 function enviarmeEnlaceDeConexion() {
   var url = despliegueVerificado_().url;
   if (!url) throw new Error('todavía no hay una implementación que responda');
+  var propiedades = PropertiesService.getScriptProperties();
   MailApp.sendEmail({
     to: Session.getEffectiveUser().getEmail(),
     subject: ASUNTO_CONEXION,
-    body: cuerpoConexion(URL_APP_PATE, url),
-    noReply: true,
+    body: cuerpoConexion(urlPwaInstalador_(propiedades), url),
   });
   return true;
 }
@@ -396,13 +424,190 @@ function registrarApertura() {
   }
 }
 
-/** Seguimientos vencidos, alertas y aseo de la carpeta Temporal. */
+/**
+ * Fase 5 · Mantenimiento diario idempotente (sin añadir ámbitos en `appsscript.json`):
+ *   1. Limpieza de archivos en `Paté · Salud Familiar/Temporal` con más de 7 días.
+ *   2. Respaldo semanal automático restaurable (`respaldo-AAAA-MM-DD.json`, sin
+ *      secretos ni tokens) en `Paté · Salud Familiar/Respaldos`, conservando
+ *      únicamente las últimas 8 copias automáticas.
+ *   3. Control de cuota `MailApp` (margen mínimo de 10 correos) y registro en
+ *      `AUDITORIA` sin PHI, aislando errores por subtarea.
+ */
 function tareaDiaria() {
+  var ahoraMs = Date.now();
+  var resumen = {
+    temporalEliminados: 0,
+    respaldoEstado: 'OMITIDO',
+    respaldosDepurados: 0,
+    cuotaCorreoDisponible: false,
+    errores: [],
+  };
+
+  // Subtarea 1 · Limpieza de `Temporal` (> 7 días) vía Drive v3 (`drive.file`).
   try {
-    auditar_('TAREA_DIARIA', 'PENDIENTE', 'Se implementa en E11');
-  } catch (err) {
-    // Silencio a propósito: ver el comentario de arriba.
+    resumen.temporalEliminados = limpiarCarpetaTemporal_(ahoraMs);
+  } catch (errTmp) {
+    resumen.errores.push('TEMPORAL');
+    console.warn('tareaDiaria: fallo en limpieza de Temporal');
   }
+
+  // Subtarea 2 · Respaldo semanal automático idempotente + retención de 8 copias.
+  try {
+    var rRespaldo = ejecutarRespaldoSemanal_(ahoraMs);
+    resumen.respaldoEstado = rRespaldo.estado;
+    resumen.respaldosDepurados = rRespaldo.depurados;
+  } catch (errResp) {
+    resumen.respaldoEstado = 'ERROR';
+    resumen.errores.push('RESPALDO');
+    console.warn('tareaDiaria: fallo en respaldo semanal');
+  }
+
+  // Subtarea 3 · Control de margen mínimo de cuota `MailApp` (>= 10 correos libres).
+  try {
+    var cuota = MailApp.getRemainingDailyQuota();
+    resumen.cuotaCorreoDisponible = puedeEnviarCorreoRutinario(cuota, MARGEN_CUOTA_CORREO_DIARIO);
+  } catch (errCuota) {
+    resumen.errores.push('CUOTA_CORREO');
+  }
+
+  try {
+    auditar_(
+      'TAREA_DIARIA',
+      resumen.errores.length === 0 ? 'OK' : 'PARCIAL',
+      JSON.stringify(resumen),
+      '',
+      'SISTEMA',
+      '',
+    );
+  } catch (errAud) {
+    // Silencio a propósito: nunca lanzar excepciones desde un disparador programado.
+  }
+}
+
+/** Busca una subcarpeta directa por nombre bajo `padre`, creándola solo si `crearSiFalta` es true. */
+function subcarpetaPorNombre_(padre, nombre, crearSiFalta) {
+  var q =
+    "mimeType = 'application/vnd.google-apps.folder' and name = '" +
+    nombre.replace(/'/g, "\\'") +
+    "' and '" +
+    padre.id +
+    "' in parents and trashed = false";
+  var res = Drive.Files.list({ q: q, fields: 'files(id,name)' });
+  if (res.files && res.files.length > 0) return res.files[0];
+  return crearSiFalta ? crearCarpeta_(nombre, padre) : null;
+}
+
+/** Lista los archivos (no carpetas) dentro de una carpeta de Drive v3. */
+function listarArchivosDeCarpeta_(carpetaId) {
+  var archivos = [];
+  var pageToken = null;
+  do {
+    var params = {
+      q:
+        "'" +
+        carpetaId +
+        "' in parents and trashed = false and mimeType != 'application/vnd.google-apps.folder'",
+      fields: 'nextPageToken,files(id,name,modifiedTime)',
+      pageSize: 100,
+    };
+    if (pageToken) params.pageToken = pageToken;
+    var res = Drive.Files.list(params);
+    if (res.files && res.files.length > 0) {
+      for (var i = 0; i < res.files.length; i++) archivos.push(res.files[i]);
+    }
+    pageToken = res.nextPageToken || null;
+  } while (pageToken);
+  return archivos;
+}
+
+/** Retira archivos vencidos de `Paté · Salud Familiar/Temporal` (> 7 días). */
+function limpiarCarpetaTemporal_(ahoraMs) {
+  var raiz = carpetaRaiz_();
+  var temporal = subcarpetaPorNombre_(raiz, 'Temporal', false);
+  if (!temporal) return 0;
+  var archivos = listarArchivosDeCarpeta_(temporal.id);
+  var vencidos = archivosTemporalesVencidos(archivos, ahoraMs, DIAS_RETENCION_TEMPORAL);
+  var eliminados = 0;
+  for (var i = 0; i < vencidos.length; i++) {
+    Drive.Files.update({ trashed: true }, vencidos[i]);
+    eliminados++;
+  }
+  return eliminados;
+}
+
+/**
+ * Respaldo semanal idempotente en `Paté · Salud Familiar/Respaldos`:
+ *   - Solo corre los domingos o si pasaron >= 7 días desde `CLAVE_ULTIMO_RESPALDO`.
+ *   - Nunca duplica si ya se ejecutó hoy o si ya existe `respaldo-AAAA-MM-DD.json`.
+ *   - Excluye secretos/tokens (`construirRespaldoRestaurable`) y aplica retención de 8 copias.
+ */
+function ejecutarRespaldoSemanal_(ahoraMs) {
+  var propiedades = PropertiesService.getScriptProperties();
+  var ultimaFecha = propiedades.getProperty(CLAVE_ULTIMO_RESPALDO);
+  var decision = debeCrearRespaldoSemanal(ahoraMs, ultimaFecha);
+  if (!decision.ejecutar) {
+    return { estado: decision.motivo, depurados: 0 };
+  }
+
+  var raiz = carpetaRaiz_();
+  var carpetaRespaldos = subcarpetaPorNombre_(raiz, 'Respaldos', true);
+  var existentes = listarArchivosDeCarpeta_(carpetaRespaldos.id);
+  var nombreArchivo = nombreArchivoRespaldo(decision.fechaDia);
+
+  var yaExisteArchivo = false;
+  for (var i = 0; i < existentes.length; i++) {
+    if (existentes[i].name === nombreArchivo) {
+      yaExisteArchivo = true;
+      break;
+    }
+  }
+
+  if (!yaExisteArchivo) {
+    var hoja = abrirHoja_();
+    var tablas = {};
+    for (var p = 0; p < PESTANAS.length; p++) {
+      var nombrePestana = PESTANAS[p].nombre;
+      var pestana = hoja.getSheetByName(nombrePestana);
+      if (!pestana || pestana.getLastRow() === 0 || pestana.getLastColumn() === 0) {
+        tablas[nombrePestana] = [];
+        continue;
+      }
+      tablas[nombrePestana] = pestana
+        .getRange(1, 1, pestana.getLastRow(), pestana.getLastColumn())
+        .getValues();
+    }
+
+    var respaldo = construirRespaldoRestaurable({
+      fechaDia: decision.fechaDia,
+      creadoEnIso: ahoraISO_(),
+      versionEsquema: VERSION_ESQUEMA,
+      versionContrato: VERSION_CONTRATO,
+      tablas: tablas,
+    });
+
+    var blob = Utilities.newBlob(JSON.stringify(respaldo), 'application/json', nombreArchivo);
+    Drive.Files.create(
+      {
+        name: nombreArchivo,
+        mimeType: 'application/json',
+        parents: [carpetaRespaldos.id],
+      },
+      blob,
+    );
+  }
+
+  propiedades.setProperty(CLAVE_ULTIMO_RESPALDO, decision.fechaDia);
+
+  // Retención automática: conservar solo las últimas 8 copias automáticas.
+  var actualizados = listarArchivosDeCarpeta_(carpetaRespaldos.id);
+  var aBorrar = respaldosExcedentesABorrar(actualizados, MAX_RESPALDOS_AUTOMATICOS);
+  var depurados = 0;
+  for (var j = 0; j < aBorrar.length; j++) {
+    Drive.Files.update({ trashed: true }, aBorrar[j]);
+    depurados++;
+  }
+
+  return { estado: yaExisteArchivo ? 'YA_EXISTIA_ARCHIVO' : 'CREADO', depurados: depurados };
 }
 
 /**
@@ -499,7 +704,9 @@ function escribirConfig_(hoja, emailTitular) {
 
   pestana
     .getRange(2, 1, 1, encabezados.length)
-    .setValues([[familiaId, nombreFamilia, emailTitular, creadaEn, VERSION_ESQUEMA, sucesor]]);
+    .setValues([
+      sanitizarFilaHoja([familiaId, nombreFamilia, emailTitular, creadaEn, VERSION_ESQUEMA, sucesor]),
+    ]);
 }
 
 /** Asegura la fila del titular en ACCESO, sin duplicarla ni degradarla. */
@@ -509,7 +716,7 @@ function asegurarTitular_(hoja, emailTitular) {
   var filas = pestana.getLastRow() > 1 ? pestana.getRange(2, 1, pestana.getLastRow() - 1, 1).getValues() : [];
 
   for (var i = 0; i < filas.length; i++) {
-    if (String(filas[i][0]).toLowerCase() === String(emailTitular).toLowerCase()) return;
+    if (normalizarEmail(filas[i][0]) === normalizarEmail(emailTitular)) return;
   }
 
   var fila = new Array(encabezados.length).fill('');
@@ -518,7 +725,7 @@ function asegurarTitular_(hoja, emailTitular) {
   fila[2] = '*';
   fila[4] = 'ACTIVO';
   fila[8] = ahoraISO_();
-  pestana.appendRow(fila);
+  pestana.appendRow(sanitizarFilaHoja(fila));
 }
 
 /** Siembra una pestaña solo si está vacía. Devuelve cuántas filas escribió. */
@@ -588,21 +795,38 @@ function crearDisparador_(especificacion) {
  *
  * Solo se añade; nunca se edita ni se borra. Y nunca lleva contenido clínico:
  * registra quién hizo qué, no qué le pasó a un paciente. Eso es `HISTORIAL`.
+ *
+ * Cuando se invoca desde una petición Web App, `emailActor` trae el correo
+ * verificado del `id_token` o ticket (`acceso.email` / `identidad.email`), de
+ * modo que la fila nunca atribuya por error las acciones de un familiar a la
+ * cuenta del titular que desplegó el script.
  */
-function auditar_(accion, resultado, detalle) {
+function auditar_(accion, resultado, detalle, emailActor, entidad, entidadId) {
   var id = PropertiesService.getScriptProperties().getProperty(CLAVE_ID_HOJA);
-  var hoja = id ? SpreadsheetApp.openById(id) : SpreadsheetApp.getActive();
+  var hoja = id ? abrirHoja_() : SpreadsheetApp.getActive();
+  if (!hoja) return;
   var pestana = hoja.getSheetByName('AUDITORIA');
   if (!pestana) return;
 
-  pestana.appendRow([
-    'aud-' + Utilities.getUuid().slice(0, 8),
-    ahoraISO_(),
-    normalizarEmail(Session.getEffectiveUser().getEmail()),
-    accion,
-    'SISTEMA',
-    '',
-    resultado,
-    detalle || '',
-  ]);
+  var ejecutor = '';
+  if (!emailActor) {
+    try {
+      ejecutor = Session.getEffectiveUser().getEmail();
+    } catch (e) {
+      ejecutor = '';
+    }
+  }
+
+  var fila = construirFilaAuditoria({
+    id: 'aud-' + Utilities.getUuid().slice(0, 8),
+    momento: ahoraISO_(),
+    emailActor: emailActor,
+    emailEjecutor: ejecutor,
+    accion: accion,
+    entidad: entidad || 'SISTEMA',
+    entidadId: entidadId || '',
+    resultado: resultado,
+    detalle: detalle || '',
+  });
+  pestana.appendRow(fila);
 }

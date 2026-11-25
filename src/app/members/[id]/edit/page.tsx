@@ -13,7 +13,7 @@ export default function EditMemberPage() {
   const router = useRouter();
   const params = useParams();
   const id = params.id as string;
-  const { user, members, updateMember, uploadMemberAvatar, deleteMemberAvatar, isLoading } = useApp();
+  const { user, members, updateMember, uploadMemberAvatar, deleteMemberAvatar, isLoading, capacidades } = useApp();
 
   const [fullName, setFullName] = useState('');
   const [birthDate, setBirthDate] = useState('');
@@ -95,6 +95,17 @@ export default function EditMemberPage() {
         titulo="Miembro no encontrado"
         mensaje="Tu expediente se abrió correctamente, pero no hay ningún familiar con ese identificador. Puede que se haya eliminado, o que el enlace esté mal."
         accionSecundaria={{ etiqueta: 'Volver a la lista de familiares', href: '/members' }}
+      />
+    );
+  }
+
+  if (!capacidades.puedeEscribirClinico) {
+    return (
+      <EstadoError
+        variante="bloque"
+        titulo="Modo consulta (solo lectura)"
+        mensaje="Tu acceso actual permite consultar el expediente pero no modificar los datos del perfil."
+        accionSecundaria={{ etiqueta: 'Volver a la ficha', href: `/members/${id}` }}
       />
     );
   }
@@ -194,7 +205,7 @@ export default function EditMemberPage() {
   };
 
   return (
-    <div className="flex flex-col gap-6 select-none pb-12">
+    <div className="flex flex-col gap-6 pb-12">
       
       {/* Navigation Header */}
       <section className="flex justify-between items-center">
@@ -234,7 +245,7 @@ export default function EditMemberPage() {
             )}
             <label className="absolute inset-0 bg-black/40 text-white opacity-0 hover:opacity-100 flex flex-col items-center justify-center cursor-pointer transition-opacity duration-200">
               <Camera className="h-5 w-5 mb-0.5" />
-              <span className="text-[9px] font-bold">Cambiar</span>
+              <span className="text-xs font-bold">Cambiar</span>
               <input 
                 type="file" 
                 accept="image/*" 

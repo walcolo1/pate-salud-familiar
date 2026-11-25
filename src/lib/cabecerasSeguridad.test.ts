@@ -95,16 +95,13 @@ describe('Content-Security-Policy', () => {
     expect(DIRECTIVAS_CSP['connect-src']).toContain('https://accounts.google.com');
   });
 
-  it('permite las APIs de Google que se usan, por su nombre y sin comodín', () => {
-    // Hasta G4 aquí había `https://*.googleapis.com`. Cubría Sheets, Drive y
-    // Calendar, que se usan… y también Firestore, Identity Toolkit y Secure
-    // Token, que se fueron con Firebase. Un comodín no se puede recortar: se
-    // sustituye por la lista medida en el código.
-    expect(DIRECTIVAS_CSP['connect-src']).toContain('https://www.googleapis.com');
+  it('retira por completo googleapis.com de connect-src en el navegador (Fase 2)', () => {
+    // Hasta Fase 2 aquí sobrevivía `https://www.googleapis.com` para Drive y
+    // Calendar desde el navegador. Ambos pasaron al Web App GAS soberano de
+    // cada titular, de modo que el navegador ya no habla con ninguna API REST
+    // de `*.googleapis.com`.
+    expect(DIRECTIVAS_CSP['connect-src']).not.toContain('https://www.googleapis.com');
     expect(DIRECTIVAS_CSP['connect-src']).not.toContain('https://*.googleapis.com');
-    // Bloque H · sin salidas a Sheets desde el navegador: la hoja de la
-    // familia la escribe el Web App, y la exportación y el informe individual,
-    // que no tenían botón desde G4b, se retiraron.
     expect(DIRECTIVAS_CSP['connect-src']).not.toContain('https://sheets.googleapis.com');
   });
 
@@ -123,11 +120,11 @@ describe('Content-Security-Policy', () => {
     }
   });
 
-  it('cada host de googleapis que llama el código está permitido', () => {
-    // La otra mitad: quitar el comodín no puede dejar sin red a Drive, a
-    // Calendar ni a Sheets. Se recorre src/ y todo host literal tiene que
-    // estar en la lista. `oauth2.googleapis.com` es la excepción, y está
-    // razonada: lo llama el backend (Auth.gs), nunca el navegador.
+  it('ningún módulo cliente invoca endpoints de red en *.googleapis.com', () => {
+    // Se recorre `src/` entero: las únicas cadenas `googleapis.com` que pueden
+    // existir son `oauth2.googleapis.com/tokeninfo` (transpilado a `Autenticacion.gs`
+    // en el servidor GAS) y la constante de cerrojo `SCOPE_PROHIBIDO_GMAIL`
+    // (`www.googleapis.com/auth/gmail.readonly`), que no es una petición de red.
     const RAIZ = join(process.cwd(), 'src');
     const ficheros = (dir: string): string[] =>
       readdirSync(dir).flatMap((n) => {
@@ -135,16 +132,17 @@ describe('Content-Security-Policy', () => {
         return statSync(r).isDirectory() ? ficheros(r) : /\.(ts|tsx)$/.test(n) && !/\.test\./.test(n) ? [r] : [];
       });
 
-    const hosts = new Set<string>();
+    const urlsDeRed: string[] = [];
     for (const f of ficheros(RAIZ)) {
-      for (const m of readFileSync(f, 'utf8').matchAll(/https:\/\/[a-z0-9.-]*googleapis\.com/g)) {
-        hosts.add(m[0]);
+      for (const m of readFileSync(f, 'utf8').matchAll(/https:\/\/[a-z0-9.-]*googleapis\.com\/[^\s'"`)]*/g)) {
+        const hallazgo = m[0];
+        if (hallazgo.startsWith('https://oauth2.googleapis.com/tokeninfo')) continue;
+        if (hallazgo === 'https://www.googleapis.com/auth/gmail.readonly') continue;
+        urlsDeRed.push(hallazgo);
       }
     }
-    hosts.delete('https://oauth2.googleapis.com');
 
-    expect(hosts.size, 'no se encontró ningún host: la prueba no mira nada').toBeGreaterThan(0);
-    for (const host of hosts) expect(DIRECTIVAS_CSP['connect-src'], host).toContain(host);
+    expect(urlsDeRed).toEqual([]);
   });
 
   it('NO permite Realtime Database: la aplicación no lo usa', () => {
@@ -158,16 +156,11 @@ describe('Content-Security-Policy', () => {
     expect(csp()).not.toContain('apis.google.com');
   });
 
-  it('connect-src se limita a seis destinos y ni uno más', () => {
-    // Si alguien añade un destino, esta prueba obliga a justificarlo aquí.
-    //
-    // Los dos últimos entraron en E0-bis y no por comodidad: sin ellos, la PWA
-    // no puede hablar con el Web App de Apps Script de su titular, que es el
-    // backend del Bloque E. Cada destino es un sitio al que podrían salir datos
-    // clínicos, así que la lista se lee entera antes de tocarla.
+  it('connect-src se limita exactamente a los cuatro destinos mínimos', () => {
+    // Propio origen, GIS (`accounts.google.com`) y los dos hosts del Web App de
+    // Apps Script (`script.google.com` + su redirección `script.googleusercontent.com`).
     expect([...DIRECTIVAS_CSP['connect-src']]).toEqual([
       "'self'",
-      'https://www.googleapis.com',
       'https://accounts.google.com',
       'https://script.google.com',
       'https://script.googleusercontent.com',

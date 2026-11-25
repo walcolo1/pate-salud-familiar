@@ -29,6 +29,7 @@ export interface DependenciasCarga {
 export class CargaAlEntrar {
   private cargada = false;
   private enCurso: Promise<ResultadoCarga> | null = null;
+  private generacion = 0;
 
   constructor(private readonly deps: DependenciasCarga) {}
 
@@ -39,23 +40,30 @@ export class CargaAlEntrar {
     if (!this.deps.hayHoja()) return Promise.resolve('sin_hoja');
     if (!this.deps.hayIdentidad()) return Promise.resolve('sin_identidad');
 
+    const gen = this.generacion;
     this.deps.alCambiarCargando?.(true);
-    this.enCurso = this.deps
+    const promesa = this.deps
       .cargar()
       .then((): ResultadoCarga => {
-        this.cargada = true;
+        if (gen === this.generacion) this.cargada = true;
         return 'cargada';
       })
       .catch((): ResultadoCarga => 'fallo')
       .finally(() => {
-        this.enCurso = null;
-        this.deps.alCambiarCargando?.(false);
+        if (this.enCurso === promesa) {
+          this.enCurso = null;
+          this.deps.alCambiarCargando?.(false);
+        }
       });
-    return this.enCurso;
+    this.enCurso = promesa;
+    return promesa;
   }
 
-  /** Al cerrar sesión: la siguiente entrada vuelve a cargar. */
+  /** Al cerrar sesión o cambiar/retirar familia: invalida cualquier carga en vuelo. */
   reiniciar(): void {
+    this.generacion += 1;
     this.cargada = false;
+    this.enCurso = null;
+    this.deps.alCambiarCargando?.(false);
   }
 }

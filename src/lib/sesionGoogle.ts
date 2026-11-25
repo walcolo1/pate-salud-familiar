@@ -217,6 +217,25 @@ export class SesionGoogle {
     return this.conTicket ? this.ticketExpira : null;
   }
 
+  /** Credencial OIDC en memoria (si sigue vigente), para derivar `sub` sin tocar `localStorage`. */
+  get credencialEnMemoria(): string | null {
+    return this.tokenVigente ? this.token : null;
+  }
+
+  /**
+   * Fase 3 · Recarga el ticket en memoria desde el puerto particionado cuando
+   * cambia la cuenta o la familia activa, sin borrar el ticket de la familia
+   * saliente en `pate:sesion:v2` e invalidando cualquier canje previo en vuelo.
+   */
+  sincronizarContexto(): void {
+    this.generacion += 1;
+    this.ticket = null;
+    this.ticketExpira = null;
+    this.canjeDescartadoPara = null;
+    this.reintentarCanjeDesde = 0;
+    this.cargarTicket();
+  }
+
   /** ¿Hay un `id_token` utilizable? */
   private get tokenVigente(): boolean {
     return this.token !== null && this.expira !== null && this.entorno.ahora() < this.expira;
@@ -250,8 +269,14 @@ export class SesionGoogle {
     return this.canje;
   }
 
-  /** Llega una credencial: del inicio de sesión, o de una renovación. */
-  recibir(idToken: string | null): void {
+  /**
+   * Llega una credencial: del inicio de sesión, o de una renovación.
+   *
+   * Fase 4 · Cuando `sinCanjeAutomatico` es `true` (p. ej. en `/invitacion`
+   * antes de canjear el token de invitación), guarda la credencial en RAM sin
+   * disparar un `abrirSesion` prematuro que envenenaría `canjeDescartadoPara`.
+   */
+  recibir(idToken: string | null, opciones?: { sinCanjeAutomatico?: boolean }): void {
     const expira = expiracionDe(idToken);
     if (!idToken || expira === null) return;
 
@@ -265,13 +290,59 @@ export class SesionGoogle {
     // entró otra cuenta, el ticket viejo no puede seguir firmando por ella.
     if (this.entorno.ticket) {
       this.generacion += 1;
-      this.descartarTicket();
       this.canjeDescartadoPara = null;
       this.reintentarCanjeDesde = 0;
-      void this.canjear(idToken);
+      if (opciones?.sinCanjeAutomatico) {
+        this.ticket = null;
+        this.ticketExpira = null;
+      } else {
+        this.descartarTicket();
+        void this.canjear(idToken);
+      }
     }
 
-    this.avisarLlegada();
+    // En `/invitacion` (`sinCanjeAutomatico: true`), la pantalla todavía no ha
+    // cambiado la cuenta activa ni el grupo familiar: avisar aquí dispararía
+    // `cargaAlEntrar` contra la hoja de la cuenta anterior usando la credencial
+    // de la cuenta nueva.
+    if (!opciones?.sinCanjeAutomatico) {
+      this.avisarLlegada();
+    }
+  }
+
+  /**
+   * Fase 4 · Reintenta explícitamente el canje a ticket de 30 días una vez
+   * confirmado el acceso (p. ej. tras aceptar una invitación) o guarda un
+   * ticket recién emitido contra el backend activo.
+   *
+   * Cuando `persistir` es `false` (porque el llamador ya escribió el ticket en
+   * la partición explícita `(subNuevo, backendNuevo)` antes de `signIn`), solo
+   * lo carga en RAM sin leer ni escribir sobre la partición de la cuenta
+   * saliente.
+   */
+  fijarTicketExterno(ticket: string, opciones?: { persistir?: boolean }): boolean {
+    this.canjeDescartadoPara = null;
+    this.reintentarCanjeDesde = 0;
+    if (opciones?.persistir === false) {
+      const expira = expiracionDeTicket(ticket);
+      if (!ticket || !esTicketSesion(ticket) || expira === null || expira <= this.entorno.ahora()) {
+        this.ticket = null;
+        this.ticketExpira = null;
+        return false;
+      }
+      this.ticket = ticket;
+      this.ticketExpira = expira;
+      return true;
+    }
+    return this.fijarTicket(ticket, true);
+  }
+
+  async canjearAhora(): Promise<boolean> {
+    if (!this.entorno.ticket || !this.tokenVigente || !this.token) return this.conTicket;
+    this.canjeDescartadoPara = null;
+    this.reintentarCanjeDesde = 0;
+    await this.canjear(this.token);
+    return this.conTicket;
   }
 
   /**

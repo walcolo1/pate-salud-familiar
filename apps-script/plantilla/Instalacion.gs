@@ -309,11 +309,13 @@ function escaparHtml(texto) {
         .replace(/"/g, '&quot;')
         .replace(/'/g, '&#39;');
 }
-var ESTILO_DIALOGO = 'body{font-family:Arial,sans-serif;color:#1e293b;font-size:14px;line-height:1.5;margin:0}' +
-    'ol{padding-left:20px}li{margin:6px 0}code{background:#f1f5f9;padding:1px 4px;border-radius:4px}' +
+var ESTILO_DIALOGO = 'body{font-family:Arial,sans-serif;color:#0f172a;font-size:14px;line-height:1.55;margin:0}' +
+    'ol{padding-left:20px}li{margin:7px 0}code{background:#f1f5f9;padding:1px 5px;border-radius:4px}' +
     '.boton{display:inline-block;background:#0f766e;color:#fff;font-weight:bold;padding:10px 16px;' +
     'border-radius:10px;text-decoration:none;margin:8px 0;border:0;cursor:pointer;font-size:14px}' +
-    '.secundario{background:#fff;color:#0f766e;border:1px solid #0f766e}.nota{color:#475569;font-size:12px}';
+    '.secundario{background:#fff;color:#0f766e;border:1px solid #0f766e}.nota{color:#334155;font-size:13px}' +
+    '.alerta{background:#fffbeb;border:1px solid #f59e0b;border-radius:10px;padding:10px 12px;margin:10px 0;font-size:13px;color:#78350f}' +
+    '.peligro{background:#fef2f2;border:1px solid #ef4444;border-radius:10px;padding:10px 12px;margin:10px 0;font-size:13px;color:#7f1d1d}';
 /** La /exec de una aplicación web de Apps Script, como literal de regex para el diálogo. */
 var PATRON_EXEC_DIALOGO = '/^https:\\/\\/script\\.google\\.com\\/macros\\/s\\/[A-Za-z0-9_-]{20,}\\/exec$/';
 /**
@@ -337,17 +339,23 @@ function esRespuestaDePate(cuerpo) {
     const d = (datos || {});
     return d.ok === true && !!d.data && typeof d.data.version === 'string' && d.data.version.length > 0;
 }
-var PASOS_PUBLICAR = '<ol>' +
+var PASOS_PUBLICAR = '<div class="alerta"><strong>Si aparece «Google no ha verificado esta aplicación»:</strong> ' +
+    'es completamente normal porque el script vive en tu propia cuenta de Google. Pulsa ' +
+    '<strong>Configuración avanzada ▸ Ir a … (no seguro) ▸ Permitir</strong>.</div>' +
+    '<ol>' +
     '<li>Menú <strong>Extensiones ▸ Apps Script</strong>.</li>' +
     '<li>Arriba a la derecha: <strong>Implementar ▸ Nueva implementación</strong> (o, si ya existe, ' +
     '<strong>Gestionar implementaciones ▸ ✏️ ▸ Versión: nueva versión</strong>).</li>' +
     '<li>En el engranaje ⚙ elige <strong>Aplicación web</strong>. ' +
-    '<em>Ejecutar como:</em> <strong>Yo</strong>. <em>Quién tiene acceso:</em> <strong>Cualquier usuario</strong>.</li>' +
+    '<em>Ejecutar como:</em> <strong>Yo</strong>. ' +
+    '<em>Quién tiene acceso:</em> <strong>Cualquier usuario</strong>.</li>' +
     '<li>Pulsa <strong>Implementar</strong>, copia la <strong>URL de la aplicación web</strong> (termina en ' +
     '<code>/exec</code>) y pégala abajo.</li>' +
     '</ol>' +
-    '<p class="nota">«Cualquier usuario» no abre tu expediente a nadie: la aplicación solo responde a las ' +
-    'cuentas de Google que tú invites.</p>';
+    '<div class="peligro"><strong>¡Cuidado en «Quién tiene acceso»!</strong> ' +
+    'Elige <strong>Cualquier usuario</strong> (correcto). ' +
+    '<strong>NO elijas «Cualquier usuario con una cuenta de Google»</strong>: esa opción hace que Google devuelva ' +
+    'una redirección 302 y bloquea la aplicación. Tu expediente sigue protegido por tu lista <code>ACCESO</code>.</div>';
 /**
  * El campo para pegar la /exec. La comprueba el servidor (`verificarDespliegueDesdeDialogo`)
  * con una petición real; solo si contesta como Paté aparece el botón.
@@ -415,4 +423,189 @@ function cuerpoConexion(urlApp, urlBackend) {
         '',
         'Quien tenga este enlace solo ve la pantalla de entrada: el expediente solo se abre a las cuentas que tú invites.',
     ].join('\n');
+}
+// ─────────────────────────────────────────────────────────────────────────────
+// Fase 5 · URL_PWA parametrizable y automatización idempotente (`tareaDiaria`)
+// ─────────────────────────────────────────────────────────────────────────────
+/** Copias de seguridad semanales automáticas que se conservan en Drive/Respaldos. */
+var MAX_RESPALDOS_AUTOMATICOS = 8;
+/** Días entre respaldos automáticos cuando el disparador no corrió un domingo. */
+var DIAS_ENTRE_RESPALDOS = 7;
+/** Margen diario mínimo de cuota `MailApp` reservado antes de avisos rutinarios. */
+var MARGEN_CUOTA_CORREO_DIARIO = 10;
+/** Clave en `PropertiesService` con la fecha `AAAA-MM-DD` del último respaldo exitoso. */
+var CLAVE_ULTIMO_RESPALDO = 'ULTIMO_RESPALDO_FECHA';
+/** Desfase horario de `America/Bogota` (UTC-5) en minutos, igual que `appsscript.json`. */
+var OFFSET_BOGOTA_MINUTOS = -300;
+/** Columnas sensibles de sesión/invitación que jamás se exportan en un respaldo JSON. */
+var COLUMNAS_EXCLUIDAS_RESPALDO_ACCESO = ['token_hash', 'token_expira'];
+/** Comprueba si una cadena es un origen HTTPS limpio utilizable como `URL_PWA`. */
+function esOrigenPwaValido(valor) {
+    if (typeof valor !== 'string')
+        return false;
+    const limpia = valor.trim().replace(/\/+$/, '');
+    if (!/^https:\/\/[a-z0-9.-]+(?::\d+)?$/i.test(limpia))
+        return false;
+    if (limpia.indexOf('@') !== -1 || limpia.indexOf('..') !== -1)
+        return false;
+    return true;
+}
+/**
+ * Resuelve la `URL_PWA` parametrizable sin quedar atada rígidamente a un único dominio:
+ * 1) propiedad guardada en `PropertiesService` (`URL_PWA`), si es un origen HTTPS válido;
+ * 2) origen detectado dinámicamente en la PWA del cliente, si es válido;
+ * 3) respaldo oficial (`URL_APP_PATE`).
+ */
+function urlPwaEfectiva(urlConfigurada, origenCliente) {
+    if (esOrigenPwaValido(urlConfigurada)) {
+        return String(urlConfigurada).trim().replace(/\/+$/, '');
+    }
+    if (esOrigenPwaValido(origenCliente)) {
+        return String(origenCliente).trim().replace(/\/+$/, '');
+    }
+    return URL_APP_PATE;
+}
+/** Fecha local `AAAA-MM-DD` desplazada según `offsetMinutos` (por omisión Colombia UTC-5). */
+function fechaIsoDia(ahoraMs, offsetMinutos = OFFSET_BOGOTA_MINUTOS) {
+    const desplazada = new Date(ahoraMs + offsetMinutos * 60000);
+    const a = desplazada.getUTCFullYear();
+    const m = String(desplazada.getUTCMonth() + 1).padStart(2, '0');
+    const d = String(desplazada.getUTCDate()).padStart(2, '0');
+    return a + '-' + m + '-' + d;
+}
+/** Nombre canónico del archivo de respaldo semanal en Drive. */
+function nombreArchivoRespaldo(fechaDia) {
+    return 'respaldo-' + fechaDia + '.json';
+}
+/** Reconoce únicamente los respaldos generados por `tareaDiaria` (no archivos manuales). */
+function esNombreRespaldoAutomatico(nombre) {
+    return typeof nombre === 'string' && /^respaldo-\d{4}-\d{2}-\d{2}\.json$/.test(nombre.trim());
+}
+/**
+ * IDs de archivos en `Temporal` cuya fecha de modificación excede `diasRetencion` días.
+ * Ignora entradas sin fecha válida para no borrar por error archivos recién creados.
+ */
+function archivosTemporalesVencidos(archivos, ahoraMs, diasRetencion = DIAS_RETENCION_TEMPORAL) {
+    const umbralMs = Math.max(1, diasRetencion) * 86400000;
+    const vencidos = [];
+    for (let i = 0; i < (archivos || []).length; i++) {
+        const a = archivos[i];
+        if (!a || !a.id || !a.modifiedTime)
+            continue;
+        const modificadoMs = Date.parse(String(a.modifiedTime));
+        if (Number.isNaN(modificadoMs))
+            continue;
+        if (ahoraMs - modificadoMs > umbralMs) {
+            vencidos.push(String(a.id));
+        }
+    }
+    return vencidos;
+}
+/**
+ * Decide de forma 100 % idempotente si corresponde crear el respaldo semanal hoy:
+ * - Si ya se hizo hoy (`ultimaFecha === fechaDia`), nunca duplica.
+ * - Si nunca se hizo o pasaron >= 7 días desde `ultimaFecha`, toca respaldo.
+ * - Si hoy es domingo en la zona horaria del titular, toca respaldo.
+ */
+function debeCrearRespaldoSemanal(ahoraMs, ultimaFecha, offsetMinutos = OFFSET_BOGOTA_MINUTOS) {
+    const fechaDia = fechaIsoDia(ahoraMs, offsetMinutos);
+    const previa = typeof ultimaFecha === 'string' ? ultimaFecha.trim() : '';
+    if (previa === fechaDia) {
+        return { ejecutar: false, fechaDia, motivo: 'YA_HECHO_HOY' };
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(previa)) {
+        return { ejecutar: true, fechaDia, motivo: 'INTERVALO_VENCIDO' };
+    }
+    const msHoy = Date.parse(fechaDia + 'T00:00:00Z');
+    const msPrevia = Date.parse(previa + 'T00:00:00Z');
+    const diasTranscurridos = Math.floor((msHoy - msPrevia) / 86400000);
+    if (diasTranscurridos >= DIAS_ENTRE_RESPALDOS) {
+        return { ejecutar: true, fechaDia, motivo: 'INTERVALO_VENCIDO' };
+    }
+    const diaSemana = new Date(ahoraMs + offsetMinutos * 60000).getUTCDay();
+    if (diaSemana === 0) {
+        return { ejecutar: true, fechaDia, motivo: 'DOMINGO' };
+    }
+    return { ejecutar: false, fechaDia, motivo: 'NO_TOCA' };
+}
+/**
+ * Construye el JSON restaurable de respaldo semanal con metadatos de esquema y
+ * todas las pestañas de datos, excluyendo siempre hashes/tokens de invitación
+ * (`token_hash`, `token_expira`) y sin incluir secretos de `PropertiesService`.
+ */
+function construirRespaldoRestaurable(entrada) {
+    var _a;
+    const tablasLimpias = {};
+    const origen = entrada.tablas || {};
+    const nombres = Object.keys(origen);
+    for (let i = 0; i < nombres.length; i++) {
+        const nombre = nombres[i];
+        const filas = Array.isArray(origen[nombre]) ? origen[nombre] : [];
+        if (nombre !== 'ACCESO') {
+            tablasLimpias[nombre] = filas.map((f) => (Array.isArray(f) ? f.slice() : []));
+            continue;
+        }
+        const encEsquema = encabezadosDe('ACCESO') || [];
+        const primeraEsEncabezado = filas.length > 0 &&
+            Array.isArray(filas[0]) &&
+            String((_a = filas[0][0]) !== null && _a !== void 0 ? _a : '').trim().toLowerCase() === 'email';
+        const columnas = primeraEsEncabezado
+            ? filas[0].map((c) => String(c !== null && c !== void 0 ? c : '').trim().toLowerCase())
+            : encEsquema;
+        const indicesExcluidos = {};
+        for (let c = 0; c < columnas.length; c++) {
+            if (COLUMNAS_EXCLUIDAS_RESPALDO_ACCESO.indexOf(columnas[c]) !== -1) {
+                indicesExcluidos[c] = true;
+            }
+        }
+        tablasLimpias[nombre] = filas.map((fila) => {
+            if (!Array.isArray(fila))
+                return [];
+            const depurada = [];
+            for (let c = 0; c < fila.length; c++) {
+                if (!indicesExcluidos[c])
+                    depurada.push(fila[c]);
+            }
+            return depurada;
+        });
+    }
+    return {
+        formato: 'pate-respaldo-v1',
+        fecha: entrada.fechaDia,
+        creadoEn: entrada.creadoEnIso,
+        versionEsquema: entrada.versionEsquema,
+        versionContrato: String(entrada.versionContrato || ''),
+        tablas: tablasLimpias,
+    };
+}
+/**
+ * Retención automática de respaldos: conserva las `conservar` copias automáticas
+ * más recientes (`respaldo-AAAA-MM-DD.json`) y devuelve los IDs de las copias
+ * más antiguas excedentes. Jamás toca archivos manuales del titular.
+ */
+function respaldosExcedentesABorrar(archivos, conservar = MAX_RESPALDOS_AUTOMATICOS) {
+    const automaticos = (archivos || [])
+        .filter((a) => a && a.id && esNombreRespaldoAutomatico(a.name))
+        .slice();
+    automaticos.sort((a, b) => {
+        const na = String(a.name || '');
+        const nb = String(b.name || '');
+        if (na !== nb)
+            return nb.localeCompare(na);
+        const ta = Date.parse(String(a.modifiedTime || '')) || 0;
+        const tb = Date.parse(String(b.modifiedTime || '')) || 0;
+        return tb - ta;
+    });
+    const limite = Math.max(1, conservar);
+    if (automaticos.length <= limite)
+        return [];
+    return automaticos.slice(limite).map((a) => String(a.id));
+}
+/**
+ * Comprueba si `MailApp.getRemainingDailyQuota()` permite enviar un aviso
+ * rutinario conservando siempre al menos `margenMinimo` (10) correos libres
+ * para invitaciones y acciones del titular.
+ */
+function puedeEnviarCorreoRutinario(cuotaRestante, margenMinimo = MARGEN_CUOTA_CORREO_DIARIO) {
+    return typeof cuotaRestante === 'number' && Number.isFinite(cuotaRestante) && cuotaRestante > margenMinimo;
 }

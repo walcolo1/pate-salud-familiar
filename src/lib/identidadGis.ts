@@ -60,6 +60,11 @@ export interface OpcionesArranque {
   clientId: string;
   /** `false` en `/invitacion`. Ver `ProveedorGis.inicializar`. */
   autoSeleccionar?: boolean;
+  /**
+   * Fase 4 · Evita disparar `abrirSesion` automático al recibir la credencial
+   * en `/invitacion` antes de aceptar el token de invitación.
+   */
+  aplazarCanjeTicket?: boolean;
   /** Cada credencial que llegue, venga de donde venga. */
   alRecibirCredencial?: (credencial: string) => void;
   /** No hay GIS con el que hablar. La pantalla decide qué enseñar. */
@@ -77,6 +82,8 @@ export interface OpcionesArranque {
 export interface Identidad {
   /** Suelta los oyentes y el sondeo. Hay que llamarla al desmontar. */
   soltar(): void;
+  /** Desactiva la autoselección de Google para forzar el selector de cuentas. */
+  olvidarAutoSeleccion(): void;
   /**
    * Dibuja el botón de Google.
    *
@@ -146,8 +153,11 @@ export function arrancarIdentidad(opciones: OpcionesArranque): Identidad {
 
     bajaOyente = nuevo.alRecibir((credencial) => {
       // La sesión primero: si la pantalla hace algo con la credencial, ya la
-      // encuentra guardada.
-      sesionDeLaAplicacion.recibir(credencial);
+      // encuentra guardada. En `/invitacion` se aplaza el canje del ticket
+      // hasta haber aceptado la invitación o verificado el acceso activo.
+      sesionDeLaAplicacion.recibir(credencial, {
+        sinCanjeAutomatico: opciones.aplazarCanjeTicket === true,
+      });
       opciones.alRecibirCredencial?.(credencial);
     });
 
@@ -186,6 +196,9 @@ export function arrancarIdentidad(opciones: OpcionesArranque): Identidad {
 
   return {
     soltar,
+    olvidarAutoSeleccion: () => {
+      proveedor?.olvidarSesion();
+    },
     renderizarBoton: (destino, opcionesBoton = {}) => {
       if (!destino || !vivo) return;
       if (proveedor) {

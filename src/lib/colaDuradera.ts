@@ -1,67 +1,47 @@
 /**
- * La cola de reenvío, en el disco (Bloque H)
+ * La cola duradera particionada por `(huellaCuenta, huellaBackend)` — Fase 3
  * ════════════════════════════════════════════════════════════════════════════
  *
- * Hasta G4 la cola guardaba **funciones** en memoria. Un F5, o cerrar el
- * navegador sin conexión, perdía los cambios pendientes: seguían en pantalla
- * porque el estado local sí se guarda, pero nunca llegaban a la hoja.
+ * Guarda los lotes de mutaciones ya construidos en `localStorage` bajo
+ * `pate:cola:v3` antes de salir a la red. Cada lote lleva dos huellas SHA-256
+ * con sal local (`cuenta` y `backend`):
  *
- * Ahora se guardan los lotes de mutaciones **ya construidos**, en JSON, y se
- * guardan ANTES de enviarlos. Si la pestaña muere a mitad de la petición, el
- * lote sigue en el disco y sale en la siguiente ocasión. Reenviar algo que sí
- * llegó es inofensivo: la hoja solo anexa y la última fila manda, así que una
- * fila repetida dice exactamente lo mismo.
- *
- * DÓNDE, Y POR QUÉ ESTO NO ES UNA EXCEPCIÓN NUEVA
- * ──────────────────────────────────────────────
- * En `localStorage`, bajo `pate:cola:v1`. Contiene datos clínicos, igual que
- * el estado local (`pate-salud-state:*`) que ya vive ahí, y los trata igual:
- * la purga del cierre de sesión lo borra. La única diferencia la decide quien
- * cierra: ver `motivosCierre` en `cierreSesion.ts`.
- *
- * LO QUE HAY EN EL DISCO NO SE CREE A CIEGAS
- * ──────────────────────────────────────────
- * Cualquier extensión del navegador puede escribir en este almacén. Al leer se
- * valida cada lote, y uno que intente escribir en una pestaña que `aplicar` no
- * acepta —`ACCESO`, `AUDITORIA`— se descarta aquí, antes de llegar al router
- * que de todos modos lo rechazaría.
+ *   · Un lote creado en la Familia A **jamás** puede despacharse contra la
+ *     Familia B, ni siquiera con el mismo `sub` de Google.
+ *   · Un lote creado por la Cuenta 1 **jamás** sale con la credencial de la
+ *     Cuenta 2.
+ *   · Migra de forma transparente los lotes heredados de `pate:cola:v1`
+ *     (formatos v1 y v2), dejándolos retenidos hasta que `atribuirSinDestino`
+ *     fije la pareja `(cuenta, backend)` correspondiente.
  */
 
 import { nuevaSal } from './huellaCuenta';
 import { verboDeTabla } from './router';
 import type { Mutacion } from './transporteBackend';
 
-export const CLAVE_COLA = 'pate:cola:v1';
-/**
- * v1 (Bloque H): lotes sin dueño. v2 (Bloque I): cada lote lleva la huella de
- * la cuenta que lo hizo, y la cola guarda la sal con la que se calcula. Se
- * leen las dos; se escribe siempre la 2.
- */
-const VERSION = 2;
+export const CLAVE_COLA = 'pate:cola:v3';
+export const CLAVE_COLA_LEGADA = 'pate:cola:v1';
 
-/** Lo mínimo de `Storage`. */
+const VERSION = 3;
+
 export interface AlmacenCola {
   getItem(clave: string): string | null;
   setItem(clave: string, valor: string): void;
   removeItem(clave: string): void;
 }
 
-/** Qué hace una mutación. Se guarda para quien lea la cola; no viaja. */
 export type AccionMutacion = 'ESCRIBIR' | 'DAR_DE_BAJA';
 
-/** Una mutación tal como se guarda: entidad, acción y carga. */
 export interface MutacionGuardada extends Mutacion {
   accion: AccionMutacion;
 }
 
 export interface LotePendiente {
   id: string;
-  /**
-   * Bloque I · la huella de la cuenta que hizo el cambio (`huellaCuenta.ts`),
-   * nunca el identificador. `null` en los lotes que vienen de la cola v1:
-   * esos no los envía nadie hasta que se atribuyan.
-   */
+  /** Huella SHA-256 de la cuenta (`huellaCuenta`). `null` en lotes heredados sin atribuir. */
   cuenta: string | null;
+  /** Huella SHA-256 del despliegue `/exec` (`huellaBackend`). `null` en lotes heredados v1/v2 sin atribuir. */
+  backend: string | null;
   /** Cuándo se hizo el cambio. ISO 8601. */
   creadoEn: string;
   mutaciones: MutacionGuardada[];
@@ -72,7 +52,6 @@ function accionDe(m: Mutacion): AccionMutacion {
   return baja !== undefined && baja !== null && baja !== '' ? 'DAR_DE_BAJA' : 'ESCRIBIR';
 }
 
-/** Lo que se manda al router: la mutación exacta, sin la acción. */
 export function paraEnviar(lote: LotePendiente): Mutacion[] {
   return lote.mutaciones.map((m) => {
     const salida: Mutacion = { tabla: m.tabla, fila: m.fila };
@@ -98,7 +77,12 @@ function mutacionValida(v: unknown): v is MutacionGuardada {
 function loteValido(v: unknown): v is LotePendiente {
   if (!esObjetoPlano(v)) return false;
   if (typeof v.id !== 'string' || v.id.length === 0) return false;
-  if (v.cuenta !== undefined && v.cuenta !== null && (typeof v.cuenta !== 'string' || v.cuenta.length === 0)) return false;
+  if (v.cuenta !== undefined && v.cuenta !== null && (typeof v.cuenta !== 'string' || v.cuenta.length === 0)) {
+    return false;
+  }
+  if (v.backend !== undefined && v.backend !== null && (typeof v.backend !== 'string' || v.backend.length === 0)) {
+    return false;
+  }
   if (typeof v.creadoEn !== 'string' || Number.isNaN(Date.parse(v.creadoEn))) return false;
   if (!Array.isArray(v.mutaciones) || v.mutaciones.length === 0) return false;
   return v.mutaciones.every(mutacionValida);
@@ -107,26 +91,46 @@ function loteValido(v: unknown): v is LotePendiente {
 interface Leido {
   sal: string | null;
   lotes: LotePendiente[];
+  veniaDeLegado: boolean;
+}
+
+function interpretarCrudo(crudo: string | null): Omit<Leido, 'veniaDeLegado'> | null {
+  if (!crudo) return null;
+  try {
+    const datos = JSON.parse(crudo) as { version?: unknown; sal?: unknown; lotes?: unknown };
+    const ver = datos?.version;
+    if ((ver !== 1 && ver !== 2 && ver !== VERSION) || !Array.isArray(datos.lotes)) return null;
+    const sal =
+      (ver === 2 || ver === VERSION) && typeof datos.sal === 'string' && /^[0-9a-f]{32}$/.test(datos.sal)
+        ? datos.sal
+        : null;
+    const lotes = datos.lotes.filter(loteValido).map((l) => ({
+      ...l,
+      cuenta: ver === 1 ? null : (l.cuenta ?? null),
+      backend: ver === VERSION ? (l.backend ?? null) : null,
+    }));
+    return { sal, lotes };
+  } catch {
+    return null;
+  }
 }
 
 function leer(almacen: AlmacenCola | null | undefined): Leido {
-  const vacio: Leido = { sal: null, lotes: [] };
+  const vacio: Leido = { sal: null, lotes: [], veniaDeLegado: false };
   if (!almacen) return vacio;
   try {
-    const crudo = almacen.getItem(CLAVE_COLA);
-    if (!crudo) return vacio;
-    const datos = JSON.parse(crudo) as { version?: unknown; sal?: unknown; lotes?: unknown };
-    if ((datos?.version !== 1 && datos?.version !== VERSION) || !Array.isArray(datos.lotes)) return vacio;
-    const sal = datos.version === VERSION && typeof datos.sal === 'string' && /^[0-9a-f]{32}$/.test(datos.sal) ? datos.sal : null;
-    // Un lote v1 no tiene dueño: se lee como `null` y espera a que se atribuya.
-    const lotes = datos.lotes.filter(loteValido).map((l) => ({ ...l, cuenta: datos.version === VERSION ? (l.cuenta ?? null) : null }));
-    return { sal, lotes };
+    const actual = interpretarCrudo(almacen.getItem(CLAVE_COLA));
+    if (actual) return { ...actual, veniaDeLegado: false };
+
+    const legado = interpretarCrudo(almacen.getItem(CLAVE_COLA_LEGADA));
+    if (legado) return { ...legado, veniaDeLegado: true };
+    return vacio;
   } catch {
     return vacio;
   }
 }
 
-/** Lee y valida lo que hay en el disco. Nunca lanza. */
+/** Lee y valida los lotes pendientes (tanto `pate:cola:v3` como legado `pate:cola:v1`). Nunca lanza. */
 export function leerCola(almacen: AlmacenCola | null | undefined): LotePendiente[] {
   return leer(almacen).lotes;
 }
@@ -158,12 +162,11 @@ export class ColaDuradera {
     const leido = leer(almacen);
     this.enMemoria = leido.lotes;
     this.salActual = leido.sal;
+    if (leido.veniaDeLegado && leido.lotes.length > 0) {
+      this.persistir();
+    }
   }
 
-  /**
-   * La sal de las huellas de este navegador. Se crea la primera vez que hace
-   * falta y se guarda con la cola; si la cola se purga, se va con ella.
-   */
   get sal(): string {
     if (this.salActual === null) {
       this.salActual = nuevaSal();
@@ -172,26 +175,38 @@ export class ColaDuradera {
     return this.salActual;
   }
 
-  /** El primer lote de una cuenta: el orden se respeta dentro de cada una. */
-  primeroDe(cuenta: string): LotePendiente | null {
-    return this.enMemoria.find((l) => l.cuenta === cuenta) ?? null;
+  /**
+   * Devuelve el primer lote que coincida EXACTAMENTE con `(cuenta, backend)`.
+   * Si falta cualquiera de las dos huellas, nunca coincide con nada.
+   */
+  primeroDe(cuenta: string, backend: string): LotePendiente | null {
+    if (!cuenta || !backend) return null;
+    return this.enMemoria.find((l) => l.cuenta === cuenta && l.backend === backend) ?? null;
   }
 
-  longitudDe(cuenta: string): number {
-    return this.enMemoria.filter((l) => l.cuenta === cuenta).length;
+  longitudDe(cuenta: string, backend: string): number {
+    if (!cuenta || !backend) return 0;
+    return this.enMemoria.filter((l) => l.cuenta === cuenta && l.backend === backend).length;
   }
 
   /**
-   * Migración de la cola v1: da dueño a los lotes que no lo tenían. Solo debe
-   * llamarse con la cuenta que estaba dentro cuando se crearon. Devuelve
-   * cuántos atribuyó.
+   * Migración de lotes heredados (v1 sin `cuenta`, o v2 con `cuenta` y sin
+   * `backend`) hacia la pareja `(cuenta, backend)` activa. Nunca reasigna lotes
+   * que ya pertenecían a otra cuenta o a otro backend.
    */
-  atribuirSinCuenta(cuenta: string): number {
+  atribuirSinCuenta(cuenta: string, backend: string | null = null): number {
+    if (!cuenta) return 0;
     let n = 0;
     this.enMemoria = this.enMemoria.map((l) => {
-      if (l.cuenta !== null) return l;
-      n++;
-      return { ...l, cuenta };
+      if (l.cuenta === null) {
+        n++;
+        return { ...l, cuenta, backend: l.backend ?? backend };
+      }
+      if (l.cuenta === cuenta && l.backend === null && backend !== null) {
+        n++;
+        return { ...l, backend };
+      }
+      return l;
     });
     if (n > 0) this.persistir();
     return n;
@@ -201,7 +216,6 @@ export class ColaDuradera {
     return this.enMemoria.length;
   }
 
-  /** ¿Sobrevive lo encolado a una recarga? Falso sin almacén o si se llenó. */
   get duradera(): boolean {
     return this.almacen !== null && !this.escrituraFallida;
   }
@@ -214,12 +228,17 @@ export class ColaDuradera {
     return this.enMemoria[0] ?? null;
   }
 
-  /** Guarda un lote al final. Devuelve `null` si no había nada que guardar. */
-  encolar(mutaciones: readonly Mutacion[], cuenta: string | null): LotePendiente | null {
+  /** Guarda un lote asociado a `(cuenta, backend)` antes de intentar enviarlo. */
+  encolar(
+    mutaciones: readonly Mutacion[],
+    cuenta: string | null,
+    backend: string | null = null,
+  ): LotePendiente | null {
     if (mutaciones.length === 0) return null;
     const lote: LotePendiente = {
       id: this.generarId(),
       cuenta,
+      backend,
       creadoEn: this.ahora(),
       mutaciones: mutaciones.map((m) => ({ ...m, accion: accionDe(m) })),
     };
@@ -233,7 +252,6 @@ export class ColaDuradera {
     this.persistir();
   }
 
-  /** Solo tras un descarte explícito de quien usa la aplicación. */
   descartarTodo(): void {
     this.enMemoria = [];
     this.persistir();
@@ -242,18 +260,18 @@ export class ColaDuradera {
   private persistir(): void {
     if (!this.almacen) return;
     try {
+      this.almacen.removeItem(CLAVE_COLA_LEGADA);
       if (this.enMemoria.length === 0) {
-        // Vacía, la clave desaparece: nada clínico se queda en el disco sin
-        // motivo.
         this.almacen.removeItem(CLAVE_COLA);
       } else {
         if (this.salActual === null) this.salActual = nuevaSal();
-        this.almacen.setItem(CLAVE_COLA, JSON.stringify({ version: VERSION, sal: this.salActual, lotes: this.enMemoria }));
+        this.almacen.setItem(
+          CLAVE_COLA,
+          JSON.stringify({ version: VERSION, sal: this.salActual, lotes: this.enMemoria }),
+        );
       }
       this.escrituraFallida = false;
     } catch {
-      // Almacén lleno o bloqueado. El lote sigue en memoria y se reenviará
-      // mientras la pestaña viva; `duradera` lo dice para poder avisar.
       this.escrituraFallida = true;
     }
   }
