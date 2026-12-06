@@ -780,6 +780,10 @@ export class RepositorioBackend implements DataRepository {
     await this.aplicarLote(mutaciones, 'examResults');
   }
 
+  async darDeBajaExamResult(_ctx: RepositoryContext, resultId: string, memberId?: string): Promise<void> {
+    await this.darDeBaja('examResults', resultId, memberId);
+  }
+
   // ── Documentos ────────────────────────────────────────────────────────────
 
   async saveDocument(_ctx: RepositoryContext, doc: ClinicalDocument): Promise<void> {

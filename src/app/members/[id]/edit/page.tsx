@@ -8,6 +8,7 @@ import { useRouter, useParams } from 'next/navigation';
 import { useApp } from '@/context/AppContext';
 import { ArrowLeft, Save, ShieldAlert, Camera, Trash2 } from 'lucide-react';
 import { Relationship, BloodType, MemberDocumentType } from '@/domain/models';
+import { edadEnAnios, normalizarFechaNacimiento } from '@/lib/edad';
 
 export default function EditMemberPage() {
   const router = useRouter();
@@ -31,7 +32,7 @@ export default function EditMemberPage() {
   const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
   const [avatarPath, setAvatarPath] = useState<string | null>(null);
   const [isAvatarDeleted, setIsAvatarDeleted] = useState(false);
-  
+
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -45,7 +46,7 @@ export default function EditMemberPage() {
   useEffect(() => {
     if (member && !isInitialized) {
       setFullName(member.fullName);
-      setBirthDate(member.birthDate);
+      setBirthDate(normalizarFechaNacimiento(member.birthDate) ?? '');
       setRelationship(member.relationship);
       setBloodType(member.bloodType || '');
       setNotes(member.notes || '');
@@ -56,7 +57,7 @@ export default function EditMemberPage() {
       if (member.documentNumber) {
         setDocumentNumber(member.documentNumber);
       }
-      
+
       setAvatarUrl(member.avatarUrl || null);
       setAvatarPath(member.avatarPath || null);
       setAvatarPreview(member.avatarUrl || null);
@@ -67,14 +68,9 @@ export default function EditMemberPage() {
   // Sugerir tipo de documento según la fecha de nacimiento (solo si se altera activamente tras inicializar)
   useEffect(() => {
     if (!isInitialized || !birthDate) return;
-    const today = new Date();
-    const birth = new Date(birthDate);
-    let age = today.getFullYear() - birth.getFullYear();
-    const m = today.getMonth() - birth.getMonth();
-    if (m < 0 || (m === 0 && today.getDate() < birth.getDate())) {
-      age--;
-    }
-    
+    const age = edadEnAnios(birthDate);
+    if (age === null) return;
+
     if (age < 18) {
       setDocumentType('TI');
     } else {
@@ -206,11 +202,11 @@ export default function EditMemberPage() {
 
   return (
     <div className="flex flex-col gap-6 pb-12">
-      
+
       {/* Navigation Header */}
       <section className="flex justify-between items-center">
-        <Link 
-          href={`/members/${id}`} 
+        <Link
+          href={`/members/${id}`}
           className="flex items-center gap-1.5 text-xs font-bold text-slate-500 hover:text-slate-800 transition-colors"
         >
           <ArrowLeft className="h-4 w-4" />
@@ -221,7 +217,7 @@ export default function EditMemberPage() {
 
       {/* Form Card */}
       <form onSubmit={handleSubmit} className="bg-white p-6 rounded-3xl border border-slate-100 shadow-sm flex flex-col gap-5">
-        
+
         {/* Error notification */}
         {error && (
           <div className="flex gap-2.5 p-3.5 bg-rose-50 border border-rose-100 rounded-xl text-xs text-rose-700 font-semibold items-center">
@@ -235,10 +231,10 @@ export default function EditMemberPage() {
           <label className="text-xs font-extrabold text-slate-700 self-start">Foto de Perfil</label>
           <div className="relative h-20 w-20 rounded-full bg-teal-600/10 border border-slate-200 overflow-hidden flex items-center justify-center font-black text-2xl text-teal-700 shadow-inner group">
             {avatarPreview ? (
-              <img 
-                src={avatarPreview} 
-                alt="Vista previa" 
-                className="h-full w-full object-cover" 
+              <img
+                src={avatarPreview}
+                alt="Vista previa"
+                className="h-full w-full object-cover"
               />
             ) : (
               fullName ? fullName.substring(0, 2).toUpperCase() : '?'
@@ -246,32 +242,32 @@ export default function EditMemberPage() {
             <label className="absolute inset-0 bg-black/40 text-white opacity-0 hover:opacity-100 flex flex-col items-center justify-center cursor-pointer transition-opacity duration-200">
               <Camera className="h-5 w-5 mb-0.5" />
               <span className="text-xs font-bold">Cambiar</span>
-              <input 
-                type="file" 
-                accept="image/*" 
-                onChange={handleFileChange} 
-                className="hidden" 
+              <input
+                type="file"
+                accept="image/*"
+                onChange={handleFileChange}
+                className="hidden"
               />
             </label>
           </div>
           <div className="flex gap-2 text-[10px] font-bold">
             <label className="cursor-pointer text-teal-700 hover:text-teal-800 bg-teal-50 px-3 py-1.5 rounded-lg border border-teal-100 transition-colors">
               Subir imagen
-              <input 
-                type="file" 
-                accept="image/*" 
-                onChange={handleFileChange} 
-                className="hidden" 
+              <input
+                type="file"
+                accept="image/*"
+                onChange={handleFileChange}
+                className="hidden"
               />
             </label>
             {(avatarPreview || avatarUrl) && (
-              <button 
-                type="button" 
+              <button
+                type="button"
                 onClick={() => {
                   setAvatarFile(null);
                   setAvatarPreview(null);
                   setIsAvatarDeleted(true);
-                }} 
+                }}
                 className="text-rose-700 hover:text-rose-700 bg-rose-50 px-3 py-1.5 rounded-lg border border-rose-100 flex items-center gap-1 transition-colors"
               >
                 <Trash2 className="h-3 w-3" />

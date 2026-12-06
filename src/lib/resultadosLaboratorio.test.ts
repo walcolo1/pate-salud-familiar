@@ -8,20 +8,33 @@ import {
   detectarEspecie,
   especieIncompatible,
   estadoFrenteARango,
+  evaluarValorContraReferencia,
   extraerFechaInforme,
   extraerLaboratorio,
   filaAResultado,
   filaDesdeExtraida,
+  filaDesdeResultado,
   filaVacia,
   formatearRango,
+  formatearRangoLegible,
   normalizarUnidad,
+  obtenerPlantillasTramos,
   parsearInforme,
   parsearLinea,
   parsearNumero,
   parsearRango,
+  parsearRangoReferencia,
+  pistaFechaCorrupta,
+  resumirHallazgosAlterados,
+  serializarRangoTramos,
   validarFila,
+  validarFilaDetallada,
+  validarTramos,
+  ETIQUETA_HUECO_TRAMOS,
+  ETIQUETA_VALOR_CORRUPTO,
   MARCA_VERIFICACION,
   CATALOGO_ANALITOS,
+  type TramoReferencia,
 } from './resultadosLaboratorio';
 
 const INFORME_COLOMBIANO = `
@@ -379,5 +392,287 @@ describe('comparativo histórico', () => {
     expect(describirDelta(-12, -11.5385)).toBe('−12 (−11,5 %)');
     expect(describirDelta(5, null)).toBe('+5');
     expect(describirDelta(null, null)).toBe('—');
+  });
+});
+
+describe('Fase B · rangos multi-tramo, parser PDF multilínea y defensa de fechas corruptas', () => {
+  const TRAMOS_HBA1C: TramoReferencia[] = [
+    { operador: '<', min: null, max: 5.7, etiqueta: 'Normal', nivel: 'NORMAL' },
+    { operador: 'entre', min: 5.7, max: 6.4, etiqueta: 'Pre-diabetes', nivel: 'PRECAUCION' },
+    { operador: '>=', min: 6.5, max: null, etiqueta: 'Alto (Diabetes)', nivel: 'ALTERADO' },
+  ];
+
+  const TRAMOS_VITAMINA_D: TramoReferencia[] = [
+    { operador: '<=', min: null, max: 20, etiqueta: 'Deficiencia', nivel: 'ALTERADO' },
+    { operador: 'entre', min: 21, max: 29, etiqueta: 'Insuficiencia', nivel: 'PRECAUCION' },
+    { operador: '>=', min: 30, max: null, etiqueta: 'Nivel recomendado', nivel: 'NORMAL' },
+  ];
+
+  it('serializa y vuelve a parsear exactamente los tramos de HbA1c y Vitamina D con operadores <, <=, entre, >=, >', () => {
+    const serHb = serializarRangoTramos(TRAMOS_HBA1C);
+    expect(serHb).not.toMatch(/^[=+\-@|]/);
+    expect(parsearRangoReferencia(serHb)).toEqual({ tipo: 'tramos', tramos: TRAMOS_HBA1C });
+
+    const serVitD = serializarRangoTramos(TRAMOS_VITAMINA_D);
+    expect(parsearRangoReferencia(serVitD)).toEqual({ tipo: 'tramos', tramos: TRAMOS_VITAMINA_D });
+    expect(formatearRangoLegible(TRAMOS_VITAMINA_D)).toContain('<= 20: Deficiencia');
+  });
+
+  it('clasifica correctamente HbA1c (Normal, Pre-diabetes, Alto) y Vitamina D (Deficiencia, Insuficiencia, Recomendado) con coma decimal', () => {
+    const serHb = serializarRangoTramos(TRAMOS_HBA1C);
+    expect(evaluarValorContraReferencia('5,4', serHb, '%')).toMatchObject({
+      estado: 'NORMAL',
+      etiquetaEstado: 'Normal',
+    });
+    expect(evaluarValorContraReferencia('5,7', serHb, '%')).toMatchObject({
+      estado: 'PRECAUCION',
+      etiquetaEstado: 'Pre-diabetes',
+    });
+    expect(evaluarValorContraReferencia('6,8', serHb, '%')).toMatchObject({
+      estado: 'ALTERADO',
+      etiquetaEstado: 'Alto (Diabetes)',
+    });
+
+    const serVitD = serializarRangoTramos(TRAMOS_VITAMINA_D);
+    expect(evaluarValorContraReferencia('18,5', serVitD, 'ng/mL')).toMatchObject({
+      estado: 'ALTERADO',
+      etiquetaEstado: 'Deficiencia',
+    });
+    expect(evaluarValorContraReferencia('25', serVitD, 'ng/mL')).toMatchObject({
+      estado: 'PRECAUCION',
+      etiquetaEstado: 'Insuficiencia',
+    });
+    expect(evaluarValorContraReferencia('35,2', serVitD, 'ng/mL')).toMatchObject({
+      estado: 'NORMAL',
+      etiquetaEstado: 'Nivel recomendado',
+    });
+  });
+
+  it('maneja el hueco decimal 20,5 entre <= 20 y 21 - 29 como FUERA con etiqueta explícita y avisa en validarTramos', () => {
+    const alertas = validarTramos(TRAMOS_VITAMINA_D);
+    expect(alertas.some((a) => a.tipo === 'HUECO' && a.desde === 20 && a.hasta === 21)).toBe(true);
+
+    const evalHueco = evaluarValorContraReferencia('20,5', serializarRangoTramos(TRAMOS_VITAMINA_D), 'ng/mL');
+    expect(evalHueco).toMatchObject({
+      estado: 'FUERA',
+      etiquetaEstado: ETIQUETA_HUECO_TRAMOS,
+      enHuecoEntreTramos: true,
+    });
+  });
+
+  it('detecta solapamientos y tramos invertidos en validarTramos', () => {
+    const solapados: TramoReferencia[] = [
+      { operador: '<=', min: null, max: 20, etiqueta: 'Deficiencia', nivel: 'ALTERADO' },
+      { operador: 'entre', min: 20, max: 29, etiqueta: 'Insuficiencia', nivel: 'PRECAUCION' },
+      { operador: 'entre', min: 40, max: 30, etiqueta: 'Invertido', nivel: 'NORMAL' },
+    ];
+    const alertas = validarTramos(solapados);
+    expect(alertas.some((a) => a.tipo === 'SOLAPAMIENTO')).toBe(true);
+    expect(alertas.some((a) => a.tipo === 'TRAMO_INVALIDO')).toBe(true);
+  });
+
+  it('extrae desde texto PDF multilínea HbA1c y Vitamina D con coma decimal sin cruzar especies', () => {
+    const informeFicticio = [
+      'LABORATORIO CLÍNICO FICTICIO DEL NORTE',
+      'Paciente: Carolina Ficticia    Cédula: 40.000.001',
+      'Fecha toma de muestra: 14/04/2026',
+      'HEMOGLOBINA GLICOSILADA 6,1 %',
+      'Normal: < 5,7 %',
+      'Pre-diabetes: 5,7 % a 6,4 %',
+      'Diabetes: > 6,5 %',
+      'VITAMINA D 25-OH 20,5 ng/mL',
+      '<= 20 ng/mL Deficiencia',
+      '21 a 29 ng/mL Insuficiencia',
+      '>= 30 ng/mL Nivel recomendado',
+      'HEMOGLOBINA 14,4 g/dL 12,0 - 16,0',
+    ].join('\n');
+
+    const extraido = parsearInforme(informeFicticio, 'HUMANO');
+    const porCod = Object.fromEntries(extraido.filas.map((f) => [f.codigo, f]));
+
+    expect(porCod.HBA1C).toMatchObject({
+      valorNum: 6.1,
+      unidad: '%',
+      confianza: 'ALTA',
+    });
+    expect(porCod.HBA1C.tramos).toHaveLength(3);
+    expect(porCod.VITAMINA_D).toMatchObject({
+      valorNum: 20.5,
+      unidad: 'ng/mL',
+      confianza: 'ALTA',
+    });
+    expect(porCod.VITAMINA_D.tramos).toHaveLength(3);
+    expect(porCod.HEMOGLOBINA).toMatchObject({
+      valorNum: 14.4,
+      unidad: 'g/dL',
+      rangoMin: 12,
+      rangoMax: 16,
+    });
+
+    // Aislamiento estricto por especie: plantillas humanas nunca salen para MASCOTA
+    expect(obtenerPlantillasTramos('HUMANO').length).toBeGreaterThanOrEqual(2);
+    expect(obtenerPlantillasTramos('MASCOTA')).toEqual([]);
+    const enMascota = parsearInforme(informeFicticio, 'MASCOTA');
+    expect(enMascota.filas.some((f) => f.codigo === 'HBA1C' || f.codigo === 'VITAMINA_D')).toBe(false);
+  });
+
+  it('marca fecha ISO accidental 2026-04-14T05:00:00.000Z como SIN_RANGO y Valor por corregir en evaluador y comparativo', () => {
+    const evalCorrupto = evaluarValorContraReferencia('2026-04-14T05:00:00.000Z', '12.0 - 16.0', 'g/dL');
+    expect(evalCorrupto).toMatchObject({
+      estado: 'SIN_RANGO',
+      etiquetaEstado: ETIQUETA_VALOR_CORRUPTO,
+    });
+
+    const comp = construirComparativo(
+      [{ id: 'ex1', memberId: 'm-ficticio', examName: 'Hemograma Ficticio', orderedDate: '2026-04-14' }],
+      {
+        ex1: [
+          {
+            id: 'r1',
+            examId: 'ex1',
+            parameterName: 'Hemoglobina',
+            value: '2026-04-14T05:00:00.000Z',
+            unit: 'g/dL',
+            referenceRange: '12.0 - 16.0',
+            verifiedBy: 'REVISION_HUMANA:2026-04-14',
+          },
+        ],
+      },
+      'm-ficticio',
+    );
+    expect(comp.series[0].puntos[0]).toMatchObject({
+      valorNum: null,
+      estado: 'SIN_RANGO',
+      etiquetaEstado: ETIQUETA_VALOR_CORRUPTO,
+      valorCorrupto: true,
+    });
+  });
+
+  it('precarga filas multi-tramo desde PDF/resultado, normaliza coma decimal y preserva id al corregir', () => {
+    const informe = [
+      'HEMOGLOBINA GLICOSILADA 6,1 %',
+      'Normal: < 5,7 %',
+      'Pre-diabetes: 5,7 % a 6,4 %',
+      'Diabetes: >= 6,5 %',
+    ].join('\n');
+    const extraido = parsearInforme(informe, 'HUMANO');
+    const fila = filaDesdeExtraida(extraido.filas[0], 'k-hba1c');
+    expect(fila.modoRango).toBe('tramos');
+    expect(fila.tramos).toHaveLength(3);
+
+    const validacion = validarFilaDetallada(fila);
+    expect(validacion).toMatchObject({
+      estado: 'PRECAUCION',
+      etiquetaEstado: 'Pre-diabetes',
+      errores: [],
+    });
+
+    const guardado = filaAResultado(fila, '2026-09-01');
+    expect(guardado.id).toBeUndefined();
+    expect(guardado.isAbnormal).toBe(true);
+    expect(guardado.referenceRange).toContain('< 5.7: Normal [NORMAL]');
+
+    const corrupto = filaDesdeResultado(
+      {
+        id: 'res-corr-1',
+        examId: 'ex-corr',
+        parameterName: 'Hemoglobina',
+        value: '2026-04-14T05:00:00.000Z',
+        unit: 'g/dL',
+        referenceRange: '12.0 - 16.0',
+      },
+      'k-corr',
+    );
+    expect(corrupto.valor).toBe('');
+    expect(corrupto.valorCorruptoOriginal).toBe('2026-04-14T05:00:00.000Z');
+    expect(pistaFechaCorrupta('2026-04-14T05:00:00.000Z')).toContain('14/04');
+
+    const corregido = filaAResultado({ ...corrupto, valor: '14,4', editada: true }, '2026-09-02');
+    expect(corregido).toEqual({
+      id: 'res-corr-1',
+      parameterName: 'Hemoglobina',
+      value: '14.4',
+      unit: 'g/dL',
+      referenceRange: '12 - 16',
+      isAbnormal: false,
+      extractionConfidence: 'CORREGIDO',
+      verifiedBy: `${MARCA_VERIFICACION}:2026-09-02`,
+    });
+  });
+});
+
+describe('Fase D · resumirHallazgosAlterados para Nota médica relevante', () => {
+  const mkRes = (
+    id: string,
+    examId: string,
+    parameterName: string,
+    value: string,
+    unit: string,
+    referenceRange: string,
+  ) => ({ id, examId, parameterName, value, unit, referenceRange });
+
+  it('evalúa todos los exámenes activos (>6), usa solo el más reciente, ignora SIN_RANGO/corruptos, prioriza críticos y topa en 4', () => {
+    const examenes = [
+      // Examen antiguo (más allá de ventana de 6): Colesterol alto y Triglicéridos altos
+      { id: 'ex1', memberId: 'm1', examName: 'Antiguo', orderedDate: '2025-01-10' },
+      { id: 'ex2', memberId: 'm1', examName: 'Control 2', orderedDate: '2025-03-10' },
+      { id: 'ex3', memberId: 'm1', examName: 'Control 3', orderedDate: '2025-05-10' },
+      { id: 'ex4', memberId: 'm1', examName: 'Control 4', orderedDate: '2025-07-10' },
+      { id: 'ex5', memberId: 'm1', examName: 'Control 5', orderedDate: '2025-09-10' },
+      { id: 'ex6', memberId: 'm1', examName: 'Control 6', orderedDate: '2026-01-10' },
+      { id: 'ex7', memberId: 'm1', examName: 'Control 7', orderedDate: '2026-04-10' },
+      { id: 'exDel', memberId: 'm1', examName: 'Borrado', orderedDate: '2026-05-10', deletedAt: '2026-05-11T00:00:00Z' },
+    ];
+    const resultados = {
+      // ex1 tenía Colesterol alto y Creatinina alta, pero Colesterol se normalizó en ex7 y Creatinina no se repitió (>6 exámenes atrás!)
+      ex1: [
+        mkRes('r1', 'ex1', 'Colesterol total', '250', 'mg/dL', '< 200'),
+        mkRes('r2', 'ex1', 'Creatinina', '1.9', 'mg/dL', '0.6 - 1.2'),
+      ],
+      // ex2 trae Precaución (Vitamina D Insuficiencia)
+      ex2: [
+        mkRes('r3', 'ex2', 'Vitamina D', '24', 'ng/mL', '<= 20: Deficiencia [ALTERADO] | 21 - 29: Insuficiencia [PRECAUCION] | >= 30: Recomendado [NORMAL]'),
+      ],
+      // ex3 trae Precaución (HbA1c Pre-diabetes) + SIN_RANGO + fecha corrupta (excluidos!)
+      ex3: [
+        mkRes('r4', 'ex3', 'HbA1c', '6.0', '%', '< 5.7: Normal [NORMAL] | 5.7 - 6.4: Pre-diabetes [PRECAUCION] | >= 6.5: Alto [ALTERADO]'),
+        mkRes('r5', 'ex3', 'Nota suelta', 'Positivo', '', ''),
+        mkRes('r6', 'ex3', 'Hemoglobina', '2026-04-14T05:00:00.000Z', 'g/dL', '12 - 16'),
+      ],
+      ex4: [mkRes('r7', 'ex4', 'TSH', '6.8', 'mUI/L', '0.4 - 4.5')],
+      ex5: [mkRes('r8', 'ex5', 'Triglicéridos', '240', 'mg/dL', '< 150')],
+      ex6: [mkRes('r9', 'ex6', 'Glucosa', '132', 'mg/dL', '70 - 100')],
+      // ex7 normaliza Colesterol total -> desaparece la alerta de ex1
+      ex7: [mkRes('r10', 'ex7', 'Colesterol total', '175', 'mg/dL', '< 200')],
+      // Examen dado de baja: nunca debe entrar
+      exDel: [mkRes('r11', 'exDel', 'Sodio', '165', 'mEq/L', '135 - 145')],
+    };
+
+    const resumen = resumirHallazgosAlterados(examenes, resultados, 'm1');
+    // Hallazgos vigentes esperados:
+    // Prioridad 1 (críticos, por fecha desc): Glucosa (ex6), Triglicéridos (ex5), TSH (ex4), Creatinina (ex1) -> 4
+    // Prioridad 2 (PRECAUCION, por fecha desc): HbA1c (ex3), Vitamina D (ex2) -> 2
+    // Total = 6 (sin Colesterol normalizado, sin Nota SIN_RANGO, sin Hemoglobina corrupta, sin Sodio borrado)
+    expect(resumen.totalAlterados).toBe(6);
+    expect(resumen.restantes).toBe(2);
+    expect(resumen.visibles).toHaveLength(4);
+    expect(resumen.visibles.map((h) => [h.nombre, h.prioridad])).toEqual([
+      ['Glucosa', 1],
+      ['Triglicéridos', 1],
+      ['TSH', 1],
+      ['Creatinina', 1],
+    ]);
+
+    // Cuando todos los críticos se normalizan, suben los de PRECAUCION en orden descendente
+    const sinCriticos = resumirHallazgosAlterados(
+      [examenes[1], examenes[2]],
+      { ex2: resultados.ex2, ex3: [resultados.ex3[0]] },
+      'm1',
+    );
+    expect(sinCriticos.totalAlterados).toBe(2);
+    expect(sinCriticos.visibles.map((h) => [h.etiquetaEstado, h.prioridad])).toEqual([
+      ['Pre-diabetes', 2],
+      ['Insuficiencia', 2],
+    ]);
   });
 });

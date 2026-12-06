@@ -183,6 +183,16 @@ export const ACCIONES: Record<string, DefinicionAccion> = {
    * recibe un ticket. El verbo es el mínimo que tiene cualquier rol.
    */
   abrirSesion: { verbo: 'LISTAR_PACIENTES' },
+  /**
+   * Revalida en el servidor un token de sesión persistido tras recargar (F5) o
+   * reabrir la aplicación y devuelve el perfil básico verificado desde ACCESO.
+   */
+  validarSesion: { verbo: 'LISTAR_PACIENTES' },
+  /**
+   * Revoca explícitamente en el servidor el token de sesión actual al pulsar
+   * «Cerrar sesión». Usa el verbo mínimo común a todos los roles activos.
+   */
+  cerrarSesion: { verbo: 'LISTAR_PACIENTES' },
 
   /**
    * Bloque L · quién tiene acceso y qué invitaciones siguen pendientes, para
@@ -570,12 +580,92 @@ export function sanitizarCeldaHoja(valor: unknown): unknown {
 }
 
 /** Sanitiza todas las celdas de una fila antes de escribirla en la hoja. */
-export function sanitizarFilaHoja(fila: readonly unknown[]): unknown[] {
+export function sanitizarFilaHoja(fila: readonly unknown[], tabla?: string, encabezados?: readonly string[]): unknown[] {
   const salida: unknown[] = [];
   for (let i = 0; i < (fila || []).length; i++) {
-    salida.push(sanitizarCeldaHoja(fila[i]));
+    const columna = encabezados && i < encabezados.length ? encabezados[i] : '';
+    if (tabla && columna) {
+      salida.push(prepararCeldaParaHoja(tabla, columna, fila[i]));
+    } else {
+      salida.push(sanitizarCeldaHoja(fila[i]));
+    }
   }
   return salida;
+}
+
+/**
+ * Columnas textuales propensas a autoconversión de fecha, hora o rango en
+ * Google Sheets (`es_CO`) que deben guardarse como texto literal bajo formato
+ * `General` (consumiendo un apóstrofo líder `'` sin dejar apóstrofos fantasma).
+ */
+export const COLUMNAS_TEXTO_LITERAL_HOJA: readonly string[] = [
+  'rango_referencia',
+  'fecha_nacimiento',
+  'fecha',
+  'proxima_dosis',
+  'fecha_programada',
+  'fecha_realizada',
+  'proxima_fecha',
+  'solicitada_en',
+  'emitida_en',
+  'vence_en',
+  'autorizacion_fecha',
+  'autorizacion_vence_en',
+  'fecha_inicio',
+  'fecha_fin',
+  'fecha_limite',
+  'fecha_evento',
+  'hora',
+  'documento_numero',
+  'telefono_emergencia',
+];
+
+/**
+ * Prepara una celda antes de `Range.setValues()` manteniendo `General` + OWASP:
+ *   1. En `EXAMENES_RESULTADOS.valor`, todo número estricto (`14.4`, `"14,4"`)
+ *      se convierte en `number` JS real para impedir la autoconversión regional
+ *      a fecha en Sheets, mientras los textos cualitativos/razones conservan
+ *      texto literal (`'1:160`, `'=...'`).
+ *   2. En `COLUMNAS_TEXTO_LITERAL_HOJA`, antepone `'` cuando no inicia ya por
+ *      prefijo OWASP (para que `"2026-04-14"`, `"<= 20"`, `"70 - 100"`, `"4-6"`
+ *      se lean íntegros sin apóstrofo fantasma bajo formato `General`).
+ */
+export function prepararCeldaParaHoja(
+  tabla: string,
+  columna: string,
+  valor: unknown,
+): unknown {
+  if (valor === null || valor === undefined) return '';
+
+  if (tabla === 'EXAMENES_RESULTADOS' && columna === 'valor') {
+    if (typeof valor === 'number') return Number.isFinite(valor) ? valor : '';
+    if (typeof valor === 'string') {
+      const t = valor.trim();
+      if (/^-?\d+(?:[.,]\d+)?$/.test(t)) {
+        const n = Number(t.replace(',', '.'));
+        if (Number.isFinite(n)) return n;
+      }
+      if (necesitaEscapeFormula(valor)) return sanitizarCeldaHoja(valor);
+      if (
+        /^\d+:\d+(?::\d+)?$/.test(t) ||
+        /^\d{1,4}[/-]\d{1,2}(?:[/-]\d{1,4})?$/.test(t)
+      ) {
+        return "'" + t;
+      }
+      return sanitizarCeldaHoja(valor);
+    }
+  }
+
+  if (
+    COLUMNAS_TEXTO_LITERAL_HOJA.indexOf(columna) !== -1 &&
+    typeof valor === 'string' &&
+    valor.length > 0
+  ) {
+    if (necesitaEscapeFormula(valor)) return sanitizarCeldaHoja(valor);
+    return "'" + valor;
+  }
+
+  return sanitizarCeldaHoja(valor);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

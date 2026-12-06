@@ -7,12 +7,26 @@ import { decodeGoogleToken } from '@/lib/googleAuth';
 import { Activity, ShieldAlert, Heart, AlertTriangle } from 'lucide-react';
 import { clientIdConfigurado, MENSAJE_SIN_CLIENT_ID } from '@/lib/importacionManual';
 import { arrancarIdentidad } from '@/lib/identidadGis';
+import { CLAVE_AVISO_SESION } from '@/lib/ticketSesion';
 
 export default function LoginPage() {
   const router = useRouter();
   const { user, signIn, isLoading } = useApp();
   const [localLoading, setLocalLoading] = useState(false);
   const [clientId, setClientId] = useState<string | null>(null);
+  const [avisoSesion, setAvisoSesion] = useState<string | null>(null);
+
+  useEffect(() => {
+    try {
+      const pendiente = window.sessionStorage.getItem(CLAVE_AVISO_SESION);
+      if (pendiente) {
+        window.sessionStorage.removeItem(CLAVE_AVISO_SESION);
+        queueMicrotask(() => setAvisoSesion(pendiente));
+      }
+    } catch {
+      /* sessionStorage no disponible */
+    }
+  }, []);
 
   /**
    * Bloque B · Aquí había un Client ID incrustado como valor por defecto.
@@ -100,7 +114,16 @@ export default function LoginPage() {
 
       {/* ── Bottom Action Section ───────────────────────────────────────── */}
       <div className="max-w-md w-full mx-auto flex flex-col gap-6 mt-8" id="loginContainer">
-        
+        {avisoSesion && (
+          <div
+            role="alert"
+            className="flex items-start gap-2.5 rounded-2xl border border-amber-300/40 bg-amber-950/75 p-4 text-left text-xs font-semibold leading-relaxed text-amber-50"
+          >
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" aria-hidden="true" />
+            <span>{avisoSesion}</span>
+          </div>
+        )}
+
         {/* Renderizado Condicional del Botón según la configuración de variables de entorno */}
         {clientId ? (
           <div className="flex flex-col gap-3 items-center w-full">

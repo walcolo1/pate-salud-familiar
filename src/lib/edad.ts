@@ -16,9 +16,13 @@
  *     cumple años el 31 de diciembre. Se construye en hora local.
  */
 
-/** `YYYY-MM-DD` → `Date` local a mediodía, lejos de cualquier cambio de hora. */
-function aFechaLocal(texto: string): Date | null {
-  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(texto ?? '');
+import { normalizarFechaSolo } from './mapeoFilas';
+
+/** `YYYY-MM-DD` (o ISO devuelto por Sheets) → `Date` local a mediodía, lejos de cualquier cambio de hora. */
+function aFechaLocal(texto: string | null | undefined): Date | null {
+  const normalizada = normalizarFechaSolo(texto);
+  if (!normalizada) return null;
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(normalizada);
   if (!m) return null;
   const [, a, mes, d] = m;
   const fecha = new Date(Number(a), Number(mes) - 1, Number(d), 12, 0, 0, 0);
@@ -27,6 +31,22 @@ function aFechaLocal(texto: string): Date | null {
     fecha.getMonth() === Number(mes) - 1 &&
     fecha.getDate() === Number(d);
   return valida ? fecha : null;
+}
+
+/** Normaliza una fecha de nacimiento (`YYYY-MM-DD` o ISO) para vista o `<input type="date">`. */
+export function normalizarFechaNacimiento(texto: string | null | undefined): string | null {
+  return normalizarFechaSolo(texto);
+}
+
+/** Formatea una fecha `YYYY-MM-DD` o ISO como fecha corta legible en español (`12 may 1980`). */
+export function formatearFechaCortaEs(texto: string | null | undefined): string | null {
+  const fecha = aFechaLocal(texto);
+  if (!fecha) return null;
+  return fecha.toLocaleDateString('es-CO', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  });
 }
 
 /**

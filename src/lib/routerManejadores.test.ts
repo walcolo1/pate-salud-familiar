@@ -75,7 +75,7 @@ describe('Fase 1 · cableado real en ficheros .gs escritos a mano', () => {
   it('Router.gs conecta `leerExpediente`, `registrarConsentimiento`, `sanitizarFilaHoja` y `registrarAcceso`', () => {
     expect(ROUTER_GS).toContain('armarExpedienteLeido(acceso, revisionActual_(), leerPestana_)');
     expect(ROUTER_GS).toContain("auditar_('CONSENTIMIENTO_LEY_1581'");
-    expect(ROUTER_GS).toContain('sanitizarFilaHoja(fila)');
+    expect(ROUTER_GS).toContain('sanitizarFilaHoja(fila, tabla, encabezados)');
     expect(ROUTER_GS).toContain('registrarAcceso(acceso.email)');
     expect(ROUTER_GS).toContain("auditar_('APLICAR', 'OK', trazaDeLote(mutaciones), acceso.email");
   });

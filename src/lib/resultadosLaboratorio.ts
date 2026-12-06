@@ -40,9 +40,25 @@
  * mejora del catálogo reagrupa también el histórico ya guardado.
  */
 
+import { esValorFechaCorrupta, normalizarFechaSolo } from './mapeoFilas';
+
 export type Especie = 'HUMANO' | 'MASCOTA';
 
-export type EstadoRango = 'BAJO' | 'NORMAL' | 'ALTO' | 'FUERA' | 'SIN_RANGO';
+export type NivelTramo = 'NORMAL' | 'PRECAUCION' | 'ALTERADO';
+
+export type OperadorTramo = '<' | '<=' | 'entre' | '>=' | '>';
+
+export type EstadoRango =
+  | 'BAJO'
+  | 'NORMAL'
+  | 'ALTO'
+  | 'PRECAUCION'
+  | 'ALTERADO'
+  | 'FUERA'
+  | 'SIN_RANGO';
+
+export const ETIQUETA_HUECO_TRAMOS = 'Entre tramos (revisar límite)';
+export const ETIQUETA_VALOR_CORRUPTO = 'Valor por corregir';
 
 export type Confianza = 'ALTA' | 'MEDIA' | 'BAJA' | 'MANUAL' | 'CORREGIDO';
 
@@ -360,27 +376,317 @@ export function esUnidadDeRecuento(unidad: string | null | undefined): boolean {
 
 export interface Rango { min: number | null; max: number | null }
 
+export interface TramoReferencia {
+  operador: OperadorTramo;
+  min: number | null;
+  max: number | null;
+  etiqueta: string;
+  nivel: NivelTramo;
+}
+
+export type RangoReferencia =
+  | { tipo: 'vacio' }
+  | { tipo: 'cualitativo'; texto: string }
+  | {
+      tipo: 'clasico';
+      operador: OperadorTramo;
+      min: number | null;
+      max: number | null;
+    }
+  | { tipo: 'tramos'; tramos: TramoReferencia[] };
+
+export interface EvaluacionRango {
+  estado: EstadoRango;
+  etiquetaEstado: string;
+  tramoCoincidente: TramoReferencia | null;
+  enHuecoEntreTramos?: boolean;
+}
+
+export interface AlertaTramos {
+  tipo: 'HUECO' | 'SOLAPAMIENTO' | 'TRAMO_INVALIDO';
+  mensaje: string;
+  desde?: number;
+  hasta?: number;
+}
+
+export interface PlantillaTramos {
+  id: string;
+  codigoAnalito: string;
+  nombre: string;
+  unidad: string;
+  tramos: TramoReferencia[];
+}
+
 const PALABRAS_MENOR = /^(?:<=?|≤|menor\s+(?:o\s+igual\s+)?(?:de|a|que)|menos\s+de|hasta|inferior\s+a)\s*/i;
 const PALABRAS_MAYOR = /^(?:>=?|≥|mayor\s+(?:o\s+igual\s+)?(?:de|a|que)|mas\s+de|más\s+de|superior\s+a|desde)\s*/i;
+const RE_OPERADOR_MENOR_ESTRICTO = /^(?:<|menor\s+(?:de|a|que)|menos\s+de|inferior\s+a)(?!\s*=)/i;
+const RE_OPERADOR_MENOR_IGUAL = /^(?:<=|≤|menor\s+o\s+igual\s+(?:de|a|que)|hasta)/i;
+const RE_OPERADOR_MAYOR_ESTRICTO = /^(?:>|mayor\s+(?:de|a|que)|mas\s+de|más\s+de|superior\s+a)(?!\s*=)/i;
+const RE_OPERADOR_MAYOR_IGUAL = /^(?:>=|≥|mayor\s+o\s+igual\s+(?:de|a|que)|desde)/i;
+
+const UNIDAD_EN_TRAMO_RE =
+  /(?:mL\/min\/1[.,]73\s?m[2²]|ml\/min|mmol\/mol|mmol\/L|[uµμ]mol\/L|nmol\/L|pmol\/L|mEq\/L|mUI\/mL|mUI\/L|[uµμ]UI\/mL|[uµμ]U\/mL|mU\/L|UI\/mL|UI\/L|U\/L|mg\/dL|g\/dL|mg\/L|g\/L|ng\/mL|ng\/dL|pg\/mL|[uµμ]g\/dL|[uµμ]g\/L|mm\/h(?:ora)?|fL|pg|seg|%)/gi;
+
+function limpiarEtiquetaTramo(etiqueta: string): string {
+  return String(etiqueta ?? '')
+    .replace(/[|[\]:]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function inferirNivelTramo(etiqueta: string): NivelTramo {
+  const n = normalizarNombre(etiqueta);
+  if (
+    /\b(normal|optimo|optima|recomendado|recomendada|deseable|esperado|suficiente|adecuado)\b/.test(n)
+  ) {
+    return 'NORMAL';
+  }
+  if (
+    /\b(insuficiencia|insuficiente|pre\s?diabetes|prediabetes|limitrofe|intermedio|moderado|precaucion|suboptimo|borde|fronterizo)\b/.test(n)
+  ) {
+    return 'PRECAUCION';
+  }
+  if (
+    /\b(deficiencia|deficiente|alto|alta|bajo|baja|elevado|elevada|diabetes|diabetico|critico|severo|riesgo alto|muy alto|alterado)\b/.test(n)
+  ) {
+    return 'ALTERADO';
+  }
+  return 'PRECAUCION';
+}
+
+function quitarUnidadesEmbebidas(texto: string): string {
+  return texto.replace(UNIDAD_EN_TRAMO_RE, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function parsearExpresionCondicion(
+  texto: string,
+  miles = false,
+): { operador: OperadorTramo; min: number | null; max: number | null; resto: string } | null {
+  const limpio = quitarUnidadesEmbebidas(
+    String(texto ?? '')
+      .trim()
+      .replace(/^[([{]\s*/, '')
+      .replace(/\s*[)\]}]$/, '')
+      .trim(),
+  );
+  if (!limpio) return null;
+
+  const entre = limpio.match(
+    /^(-?\d+(?:[.,]\d+)*)\s*(?:-|–|—|a|al|hasta)\s*(-?\d+(?:[.,]\d+)*)(.*)$/i,
+  );
+  if (entre) {
+    const min = parsearNumero(entre[1], miles);
+    const max = parsearNumero(entre[2], miles);
+    if (min !== null && max !== null && min <= max) {
+      return { operador: 'entre', min, max, resto: (entre[3] ?? '').trim() };
+    }
+    return null;
+  }
+
+  const menorIgual = limpio.match(RE_OPERADOR_MENOR_IGUAL);
+  if (menorIgual) {
+    const despues = limpio.slice(menorIgual[0].length).trim();
+    const num = despues.match(new RegExp('^' + RE_NUMERO.source));
+    if (!num) return null;
+    const max = parsearNumero(num[0], miles);
+    if (max === null) return null;
+    return { operador: '<=', min: null, max, resto: despues.slice(num[0].length).trim() };
+  }
+
+  const menorEstricto = limpio.match(RE_OPERADOR_MENOR_ESTRICTO);
+  if (menorEstricto) {
+    const despues = limpio.slice(menorEstricto[0].length).trim();
+    const num = despues.match(new RegExp('^' + RE_NUMERO.source));
+    if (!num) return null;
+    const max = parsearNumero(num[0], miles);
+    if (max === null) return null;
+    return { operador: '<', min: null, max, resto: despues.slice(num[0].length).trim() };
+  }
+
+  const mayorIgual = limpio.match(RE_OPERADOR_MAYOR_IGUAL);
+  if (mayorIgual) {
+    const despues = limpio.slice(mayorIgual[0].length).trim();
+    const num = despues.match(new RegExp('^' + RE_NUMERO.source));
+    if (!num) return null;
+    const min = parsearNumero(num[0], miles);
+    if (min === null) return null;
+    return { operador: '>=', min, max: null, resto: despues.slice(num[0].length).trim() };
+  }
+
+  const mayorEstricto = limpio.match(RE_OPERADOR_MAYOR_ESTRICTO);
+  if (mayorEstricto) {
+    const despues = limpio.slice(mayorEstricto[0].length).trim();
+    const num = despues.match(new RegExp('^' + RE_NUMERO.source));
+    if (!num) return null;
+    const min = parsearNumero(num[0], miles);
+    if (min === null) return null;
+    return { operador: '>', min, max: null, resto: despues.slice(num[0].length).trim() };
+  }
+
+  return null;
+}
+
+function parsearSegmentoTramo(segmento: string, miles = false): TramoReferencia | null {
+  let crudo = String(segmento ?? '').trim();
+  if (!crudo) return null;
+
+  let nivelExplicito: NivelTramo | null = null;
+  const tagNivel = crudo.match(/\s*\[(NORMAL|PRECAUCION|ALTERADO)\]\s*$/i);
+  if (tagNivel) {
+    nivelExplicito = tagNivel[1].toUpperCase() as NivelTramo;
+    crudo = crudo.slice(0, crudo.length - tagNivel[0].length).trim();
+  }
+
+  // Formato `< 5.7: Normal` o `Normal: < 5,7 %`
+  const dosPuntos = crudo.indexOf(':');
+  if (dosPuntos !== -1) {
+    const izq = crudo.slice(0, dosPuntos).trim();
+    const der = crudo.slice(dosPuntos + 1).trim();
+    const condIzq = parsearExpresionCondicion(izq, miles);
+    if (condIzq && condIzq.resto === '') {
+      const etiqueta = limpiarEtiquetaTramo(der) || 'Referencia';
+      return {
+        operador: condIzq.operador,
+        min: condIzq.min,
+        max: condIzq.max,
+        etiqueta,
+        nivel: nivelExplicito ?? inferirNivelTramo(etiqueta),
+      };
+    }
+    const condDer = parsearExpresionCondicion(der, miles);
+    if (condDer) {
+      const etiqueta = limpiarEtiquetaTramo(izq || condDer.resto) || 'Referencia';
+      return {
+        operador: condDer.operador,
+        min: condDer.min,
+        max: condDer.max,
+        etiqueta,
+        nivel: nivelExplicito ?? inferirNivelTramo(etiqueta),
+      };
+    }
+  }
+
+  // Formato `< 5,7 % Normal` o `21 a 29 ng/mL Insuficiencia`
+  const condDirecta = parsearExpresionCondicion(crudo, miles);
+  if (condDirecta) {
+    const etiq = limpiarEtiquetaTramo(condDirecta.resto.replace(/^[:\-–—]+\s*/, ''));
+    if (etiq) {
+      return {
+        operador: condDirecta.operador,
+        min: condDirecta.min,
+        max: condDirecta.max,
+        etiqueta: etiq,
+        nivel: nivelExplicito ?? inferirNivelTramo(etiq),
+      };
+    }
+  }
+
+  return null;
+}
+
+export function formatearCondicionTramo(tramo: Pick<TramoReferencia, 'operador' | 'min' | 'max'>): string {
+  switch (tramo.operador) {
+    case 'entre':
+      return tramo.min !== null && tramo.max !== null
+        ? `${formatearNumero(tramo.min)} - ${formatearNumero(tramo.max)}`
+        : '';
+    case '<':
+      return tramo.max !== null ? `< ${formatearNumero(tramo.max)}` : '';
+    case '<=':
+      return tramo.max !== null ? `<= ${formatearNumero(tramo.max)}` : '';
+    case '>=':
+      return tramo.min !== null ? `>= ${formatearNumero(tramo.min)}` : '';
+    case '>':
+      return tramo.min !== null ? `> ${formatearNumero(tramo.min)}` : '';
+  }
+}
+
+/**
+ * Serializa un tramo a texto legible por humanos en la hoja:
+ * ej. `< 5.7: Normal [NORMAL]`.
+ */
+export function serializarTramo(tramo: TramoReferencia): string {
+  const cond = formatearCondicionTramo(tramo);
+  const etiq = limpiarEtiquetaTramo(tramo.etiqueta) || ETIQUETA_ESTADO[tramo.nivel];
+  return `${cond}: ${etiq} [${tramo.nivel}]`;
+}
+
+/** Serializa varios tramos separados por ` | ` sin empezar por carácter OWASP. */
+export function serializarRangoTramos(tramos: readonly TramoReferencia[]): string {
+  return tramos.map(serializarTramo).filter(Boolean).join(' | ');
+}
+
+/** Formato legible (sin etiquetas internas `[NIVEL]`) para mostrar en pantalla. */
+export function formatearRangoLegible(
+  textoOTramos: string | readonly TramoReferencia[] | null | undefined,
+): string {
+  if (Array.isArray(textoOTramos)) {
+    return textoOTramos
+      .map((t) => `${formatearCondicionTramo(t)}: ${limpiarEtiquetaTramo(t.etiqueta)}`)
+      .join(' · ');
+  }
+  const ref = parsearRangoReferencia(typeof textoOTramos === 'string' ? textoOTramos : '');
+  if (ref.tipo === 'tramos') return formatearRangoLegible(ref.tramos);
+  if (ref.tipo === 'clasico') return formatearCondicionTramo(ref);
+  if (ref.tipo === 'cualitativo') return ref.texto;
+  return '';
+}
+
+/**
+ * Parsea `rango_referencia` distinguiendo rango vacío, cualitativo, clásico
+ * (preservando `<` vs `<=` y `>` vs `>=`) o multi-tramo (` | `).
+ */
+export function parsearRangoReferencia(
+  texto: string | null | undefined,
+  miles = false,
+): RangoReferencia {
+  const crudo = String(texto ?? '').trim();
+  if (!crudo) return { tipo: 'vacio' };
+
+  if (crudo.indexOf('|') !== -1) {
+    const tramos = crudo
+      .split('|')
+      .map((s) => parsearSegmentoTramo(s, miles))
+      .filter((t): t is TramoReferencia => t !== null);
+    if (tramos.length >= 2) {
+      return { tipo: 'tramos', tramos };
+    }
+  }
+
+  const clasico = parsearExpresionCondicion(crudo, miles);
+  if (clasico) {
+    return {
+      tipo: 'clasico',
+      operador: clasico.operador,
+      min: clasico.min,
+      max: clasico.max,
+    };
+  }
+
+  // Respaldo con texto previo («100 - 70» inválido) o cualitativo («Negativo»)
+  const rangoInv = crudo.match(/^(-?\d+(?:[.,]\d+)*)\s*(?:-|–|—|a|al|hasta)\s*(-?\d+(?:[.,]\d+)*)/i);
+  if (rangoInv) return { tipo: 'vacio' };
+  return { tipo: 'cualitativo', texto: crudo };
+}
 
 /**
  * `80 - 200`, `80 a 200`, `(80-200)`, `< 200`, `Menor de 200`, `Hasta 5`,
- * `> 40`, `Mayor a 40`. Lo que no es un rango numérico devuelve ambos nulos.
+ * `> 40`, `Mayor a 40`. Para multi-tramo devuelve el rango del tramo `NORMAL`
+ * si existe (para banda gráfica), o ambos nulos.
  */
 export function parsearRango(texto: string | null | undefined, miles = false): Rango {
+  const ref = parsearRangoReferencia(texto, miles);
+  if (ref.tipo === 'clasico') return { min: ref.min, max: ref.max };
+  if (ref.tipo === 'tramos') {
+    const normal = ref.tramos.find((t) => t.nivel === 'NORMAL');
+    return normal ? { min: normal.min, max: normal.max } : { min: null, max: null };
+  }
   const t = String(texto ?? '')
     .trim()
     .replace(/^[([{]\s*/, '')
     .replace(/\s*[)\]}]$/, '')
     .trim();
   if (!t) return { min: null, max: null };
-  const entre = t.match(/^(-?\d+(?:[.,]\d+)*)\s*(?:-|–|—|a|al|hasta)\s*(-?\d+(?:[.,]\d+)*)/i);
-  if (entre) {
-    const min = parsearNumero(entre[1], miles);
-    const max = parsearNumero(entre[2], miles);
-    if (min !== null && max !== null && min <= max) return { min, max };
-    return { min: null, max: null };
-  }
   const menor = t.match(PALABRAS_MENOR);
   if (menor) {
     const n = t.slice(menor[0].length).match(RE_NUMERO);
@@ -392,6 +698,142 @@ export function parsearRango(texto: string | null | undefined, miles = false): R
     return { min: n ? parsearNumero(n[0], miles) : null, max: null };
   }
   return { min: null, max: null };
+}
+
+function intervaloDeTramo(t: TramoReferencia): {
+  lo: number;
+  loInc: boolean;
+  hi: number;
+  hiInc: boolean;
+} | null {
+  switch (t.operador) {
+    case '<':
+      return t.max !== null ? { lo: -Infinity, loInc: false, hi: t.max, hiInc: false } : null;
+    case '<=':
+      return t.max !== null ? { lo: -Infinity, loInc: false, hi: t.max, hiInc: true } : null;
+    case 'entre':
+      return t.min !== null && t.max !== null && t.min <= t.max
+        ? { lo: t.min, loInc: true, hi: t.max, hiInc: true }
+        : null;
+    case '>=':
+      return t.min !== null ? { lo: t.min, loInc: true, hi: Infinity, hiInc: false } : null;
+    case '>':
+      return t.min !== null ? { lo: t.min, loInc: false, hi: Infinity, hiInc: false } : null;
+  }
+}
+
+/**
+ * Valida la coherencia de una lista de tramos: detecta límites inválidos,
+ * solapamientos entre bandas y huecos (ej. `<= 20` con `21 - 29` deja un hueco
+ * entre 20 y 21 para decimales como `20,5`). Pensada para mostrar avisos no
+ * bloqueantes en el editor.
+ */
+export function validarTramos(tramos: readonly TramoReferencia[]): AlertaTramos[] {
+  const alertas: AlertaTramos[] = [];
+  const validos: Array<{
+    tramo: TramoReferencia;
+    iv: { lo: number; loInc: boolean; hi: number; hiInc: boolean };
+  }> = [];
+
+  for (let i = 0; i < tramos.length; i++) {
+    const t = tramos[i];
+    const iv = intervaloDeTramo(t);
+    if (!iv) {
+      alertas.push({
+        tipo: 'TRAMO_INVALIDO',
+        mensaje: `El tramo ${i + 1} («${t.etiqueta || 'sin nombre'}») tiene límites incompletos o invertidos.`,
+      });
+      continue;
+    }
+    validos.push({ tramo: t, iv });
+  }
+
+  validos.sort((a, b) => {
+    if (a.iv.lo !== b.iv.lo) return a.iv.lo - b.iv.lo;
+    if (a.iv.loInc !== b.iv.loInc) return a.iv.loInc ? -1 : 1;
+    return a.iv.hi - b.iv.hi;
+  });
+
+  for (let i = 0; i < validos.length - 1; i++) {
+    const actual = validos[i];
+    const sig = validos[i + 1];
+
+    if (
+      actual.iv.hi > sig.iv.lo ||
+      (actual.iv.hi === sig.iv.lo && actual.iv.hiInc && sig.iv.loInc)
+    ) {
+      alertas.push({
+        tipo: 'SOLAPAMIENTO',
+        mensaje: `Los tramos «${actual.tramo.etiqueta}» y «${sig.tramo.etiqueta}» se superponen en ${formatearNumero(sig.iv.lo)}.`,
+        desde: sig.iv.lo,
+        hasta: Math.min(actual.iv.hi, sig.iv.hi),
+      });
+      continue;
+    }
+
+    if (
+      Number.isFinite(actual.iv.hi) &&
+      Number.isFinite(sig.iv.lo) &&
+      (actual.iv.hi < sig.iv.lo ||
+        (actual.iv.hi === sig.iv.lo && !actual.iv.hiInc && !sig.iv.loInc))
+    ) {
+      alertas.push({
+        tipo: 'HUECO',
+        mensaje: `Hay un espacio sin cubrir entre ${formatearNumero(actual.iv.hi)} y ${formatearNumero(sig.iv.lo)} («${actual.tramo.etiqueta}» → «${sig.tramo.etiqueta}»). Si un resultado cae ahí se marcará como «${ETIQUETA_HUECO_TRAMOS}».`,
+        desde: actual.iv.hi,
+        hasta: sig.iv.lo,
+      });
+    }
+  }
+
+  return alertas;
+}
+
+function valorPerteneceATramo(v: number, t: TramoReferencia): boolean {
+  switch (t.operador) {
+    case '<':
+      return t.max !== null && v < t.max;
+    case '<=':
+      return t.max !== null && v <= t.max;
+    case 'entre':
+      return t.min !== null && t.max !== null && v >= t.min && v <= t.max;
+    case '>=':
+      return t.min !== null && v >= t.min;
+    case '>':
+      return t.min !== null && v > t.min;
+  }
+}
+
+/**
+ * Plantillas sugeridas y editables de tramos frecuentes en laboratorios clínicos.
+ * Aislamiento estricto por especie: para `'MASCOTA'` devuelve siempre `[]`.
+ */
+export function obtenerPlantillasTramos(especie: Especie): PlantillaTramos[] {
+  if (especie !== 'HUMANO') return [];
+  return [
+    {
+      id: 'hba1c-pct',
+      codigoAnalito: 'HBA1C',
+      nombre: 'Hemoglobina glicosilada (HbA1c)',
+      unidad: '%',
+      tramos: [
+        { operador: '<', min: null, max: 5.7, etiqueta: 'Normal', nivel: 'NORMAL' },
+        { operador: 'entre', min: 5.7, max: 6.4, etiqueta: 'Pre-diabetes', nivel: 'PRECAUCION' },
+        { operador: '>=', min: 6.5, max: null, etiqueta: 'Alto (Diabetes)', nivel: 'ALTERADO' },
+      ],
+    },
+    {
+      id: 'vitamina-d-25oh',
+      codigoAnalito: 'VITAMINA_D',
+      nombre: 'Vitamina D 25-OH total',
+      unidad: 'ng/mL',
+      tramos: [
+        { operador: '<=', min: null, max: 20, etiqueta: 'Deficiencia', nivel: 'ALTERADO' },
+        { operador: 'entre', min: 21, max: 29, etiqueta: 'Insuficiencia', nivel: 'PRECAUCION' },
+        { operador: '>=', min: 30, max: null, etiqueta: 'Nivel recomendado', nivel: 'NORMAL' },
+      ],
+    },
+  ];
 }
 
 /** Formato canónico para `rango_referencia`. */
@@ -446,8 +888,99 @@ export function estadoFrenteARango(
   return 'NORMAL';
 }
 
+/**
+ * Clasificación determinista unificada frente a un rango clásico, cualitativo o
+ * multi-tramo. Nunca emite diagnósticos; ante fechas ISO corruptas devuelve
+ * `SIN_RANGO` con etiqueta explícita `Valor por corregir`.
+ */
+export function evaluarValorContraReferencia(
+  valor: string | number | null | undefined,
+  referencia: string | RangoReferencia | null | undefined,
+  unidad?: string | null,
+): EvaluacionRango {
+  if (esValorFechaCorrupta(valor)) {
+    return {
+      estado: 'SIN_RANGO',
+      etiquetaEstado: ETIQUETA_VALOR_CORRUPTO,
+      tramoCoincidente: null,
+    };
+  }
+
+  const miles = esUnidadDeRecuento(unidad);
+  const valorTexto = valor === null || valor === undefined ? '' : String(valor).trim();
+  const valorNum =
+    typeof valor === 'number'
+      ? (Number.isFinite(valor) ? valor : null)
+      : parsearNumero(valorTexto.replace(/^[<>]=?\s*/, ''), miles);
+
+  const ref =
+    typeof referencia === 'object' && referencia !== null
+      ? referencia
+      : parsearRangoReferencia(referencia, miles);
+
+  if (ref.tipo === 'vacio') {
+    return { estado: 'SIN_RANGO', etiquetaEstado: ETIQUETA_ESTADO.SIN_RANGO, tramoCoincidente: null };
+  }
+
+  if (ref.tipo === 'cualitativo') {
+    if (valorNum !== null) {
+      return { estado: 'SIN_RANGO', etiquetaEstado: ETIQUETA_ESTADO.SIN_RANGO, tramoCoincidente: null };
+    }
+    const v = normalizarNombre(valorTexto);
+    const r = normalizarNombre(ref.texto);
+    if (!v || !r) {
+      return { estado: 'SIN_RANGO', etiquetaEstado: ETIQUETA_ESTADO.SIN_RANGO, tramoCoincidente: null };
+    }
+    const estado: EstadoRango = v === r ? 'NORMAL' : 'FUERA';
+    return { estado, etiquetaEstado: ETIQUETA_ESTADO[estado], tramoCoincidente: null };
+  }
+
+  if (valorNum === null) {
+    return { estado: 'SIN_RANGO', etiquetaEstado: ETIQUETA_ESTADO.SIN_RANGO, tramoCoincidente: null };
+  }
+
+  if (ref.tipo === 'clasico') {
+    let estado: EstadoRango = 'NORMAL';
+    if (ref.operador === '<' && ref.max !== null && valorNum >= ref.max) estado = 'ALTO';
+    else if (ref.operador === '<=' && ref.max !== null && valorNum > ref.max) estado = 'ALTO';
+    else if (ref.operador === '>' && ref.min !== null && valorNum <= ref.min) estado = 'BAJO';
+    else if (ref.operador === '>=' && ref.min !== null && valorNum < ref.min) estado = 'BAJO';
+    else if (ref.operador === 'entre') {
+      if (ref.min !== null && valorNum < ref.min) estado = 'BAJO';
+      else if (ref.max !== null && valorNum > ref.max) estado = 'ALTO';
+    }
+    return { estado, etiquetaEstado: ETIQUETA_ESTADO[estado], tramoCoincidente: null };
+  }
+
+  // Evaluación por tramos (2, 3 o más bandas con operador exacto)
+  for (const tramo of ref.tramos) {
+    if (valorPerteneceATramo(valorNum, tramo)) {
+      const etiqueta = tramo.etiqueta.trim() || ETIQUETA_ESTADO[tramo.nivel];
+      return {
+        estado: tramo.nivel,
+        etiquetaEstado: etiqueta,
+        tramoCoincidente: tramo,
+      };
+    }
+  }
+
+  // Hueco entre tramos (p. ej. 20,5 entre `<= 20` y `21 - 29`) → no adivinar ni silenciar
+  return {
+    estado: 'FUERA',
+    etiquetaEstado: ETIQUETA_HUECO_TRAMOS,
+    tramoCoincidente: null,
+    enHuecoEntreTramos: true,
+  };
+}
+
 export function estaFueraDeRango(estado: EstadoRango): boolean {
-  return estado === 'BAJO' || estado === 'ALTO' || estado === 'FUERA';
+  return (
+    estado === 'BAJO' ||
+    estado === 'ALTO' ||
+    estado === 'PRECAUCION' ||
+    estado === 'ALTERADO' ||
+    estado === 'FUERA'
+  );
 }
 
 // ─── Lector de informes ────────────────────────────────────────────────────
@@ -461,6 +994,10 @@ export interface FilaExtraida {
   unidad: string;
   rangoMin: number | null;
   rangoMax: number | null;
+  /** Tramos múltiples cuando el informe declara 2+ bandas de referencia. */
+  tramos?: TramoReferencia[];
+  /** Texto canónico listo para `rango_referencia` (tramos serializados o rango). */
+  rangoReferenciaTexto?: string | null;
   /** Texto de referencia cualitativo («Negativo»), si lo hay. */
   referenciaTexto: string | null;
   confianza: Exclude<Confianza, 'MANUAL' | 'CORREGIDO'>;
@@ -579,8 +1116,18 @@ export function parsearLinea(linea: string, especie: Especie = 'HUMANO'): FilaEx
   const miles = esUnidadDeRecuento(unidad);
   const valorNum = parsearNumero(partes.valorCrudo, miles);
   if (valorNum === null) return null;
-  const rango = parsearRango(resto, miles);
-  const conRango = rango.min !== null || rango.max !== null;
+  const ref = parsearRangoReferencia(resto, miles);
+  const rango =
+    ref.tipo === 'tramos'
+      ? (() => {
+          const n = ref.tramos.find((t) => t.nivel === 'NORMAL');
+          return n ? { min: n.min, max: n.max } : { min: null, max: null };
+        })()
+      : ref.tipo === 'clasico'
+        ? { min: ref.min, max: ref.max }
+        : { min: null, max: null };
+  const conRango =
+    ref.tipo === 'tramos' || rango.min !== null || rango.max !== null;
 
   if (!deEstaEspecie) {
     // Un nombre desconocido solo se propone si el resto de la línea tiene
@@ -595,6 +1142,11 @@ export function parsearLinea(linea: string, especie: Especie = 'HUMANO'): FilaEx
       unidad,
       rangoMin: rango.min,
       rangoMax: rango.max,
+      ...(ref.tipo === 'tramos'
+        ? { tramos: ref.tramos, rangoReferenciaTexto: serializarRangoTramos(ref.tramos) }
+        : ref.tipo === 'clasico'
+          ? { rangoReferenciaTexto: formatearCondicionTramo(ref) }
+          : {}),
       referenciaTexto: null,
       confianza: 'BAJA',
     };
@@ -611,6 +1163,11 @@ export function parsearLinea(linea: string, especie: Especie = 'HUMANO'): FilaEx
     unidad,
     rangoMin: rango.min,
     rangoMax: rango.max,
+    ...(ref.tipo === 'tramos'
+      ? { tramos: ref.tramos, rangoReferenciaTexto: serializarRangoTramos(ref.tramos) }
+      : ref.tipo === 'clasico'
+        ? { rangoReferenciaTexto: formatearCondicionTramo(ref) }
+        : {}),
     referenciaTexto: null,
     confianza,
   };
@@ -724,25 +1281,84 @@ export function detectarEspecie(texto: string): { especie: Especie | null; ambig
 }
 
 /**
+ * Intenta interpretar una línea secundaria de referencia multi-tramo debajo de
+ * un analito (p. ej. `Normal: < 5,7 %`, `Pre-diabetes: 5,7 % a 6,4 %`,
+ * `<= 20 ng/mL Deficiencia`, `21 a 29 Insuficiencia`, `>= 30 Nivel recomendado`).
+ */
+export function parsearLineaDeTramo(linea: string, miles = false): TramoReferencia | null {
+  const l = String(linea ?? '').replace(/\s+/g, ' ').trim();
+  if (!l || l.length > 140) return null;
+  // Si parece otra fila de resultado completo (nombre conocido + número + unidad), no es tramo.
+  if (partirLinea(l) && /\b(?:mg\/dL|g\/dL|mUI\/L|U\/L)\b/i.test(l) && !/^(?:normal|optimo|óptimo|deficiencia|insuficiencia|diabetes|pre-?diabetes|nivel|riesgo|limitrofe|limítrofe)/i.test(l)) {
+    return null;
+  }
+  return parsearSegmentoTramo(l, miles);
+}
+
+/**
  * Lee un informe completo para un paciente de la especie dada.
  *
  * Nunca descarta en silencio: lo que no se pudo leer se deja para la
  * captura manual, y los analitos de la otra especie se avisan.
+ * Reconoce además bloques de rangos por tramos en líneas consecutivas debajo
+ * de cada analito (ej. HbA1c y Vitamina D con coma decimal).
  */
 export function parsearInforme(textoCrudo: string, especie: Especie = 'HUMANO'): InformeExtraido {
   const texto = String(textoCrudo ?? '').replace(/\r\n?/g, '\n');
+  const lineas = texto.split('\n');
   const avisos: string[] = [];
   const filas: FilaExtraida[] = [];
   const vistos = new Set<string>();
   const otraEspecie = new Set<string>();
 
-  for (const linea of texto.split('\n')) {
+  for (let i = 0; i < lineas.length; i++) {
+    const linea = lineas[i];
     const fila = parsearLinea(linea, especie);
     if (fila) {
       // Un analito repetido en el mismo informe (p. ej. el encabezado de una
       // gráfica) se queda con su primera aparición.
       const clave = `${fila.codigo ?? normalizarNombre(fila.analito)}|${normalizarUnidad(fila.unidad)}`;
       if (vistos.has(clave)) continue;
+
+      // Lookahead multilínea de tramos si la línea principal no trajo ya varios tramos
+      if (!fila.tramos && fila.valorNum !== null && fila.rangoMin === null && fila.rangoMax === null) {
+        const miles = esUnidadDeRecuento(fila.unidad);
+        const tramosDetectados: TramoReferencia[] = [];
+        let consumidas = 0;
+        for (let j = i + 1; j < Math.min(lineas.length, i + 7); j++) {
+          const sig = lineas[j].trim();
+          if (!sig) break;
+          // Puede traer varios tramos separados por `|` o uno por línea
+          if (sig.indexOf('|') !== -1) {
+            const multi = parsearRangoReferencia(sig, miles);
+            if (multi.tipo === 'tramos') {
+              tramosDetectados.push(...multi.tramos);
+              consumidas = j - i;
+              continue;
+            }
+          }
+          const tramo = parsearLineaDeTramo(sig, miles);
+          if (tramo) {
+            tramosDetectados.push(tramo);
+            consumidas = j - i;
+          } else if (tramosDetectados.length > 0 || parsearLinea(sig, especie)) {
+            break;
+          }
+        }
+
+        if (tramosDetectados.length >= 2) {
+          fila.tramos = tramosDetectados;
+          fila.rangoReferenciaTexto = serializarRangoTramos(tramosDetectados);
+          const normal = tramosDetectados.find((t) => t.nivel === 'NORMAL');
+          if (normal) {
+            fila.rangoMin = normal.min;
+            fila.rangoMax = normal.max;
+          }
+          if (fila.unidad) fila.confianza = 'ALTA';
+          i += consumidas;
+        }
+      }
+
       vistos.add(clave);
       filas.push(fila);
       continue;
@@ -787,19 +1403,82 @@ export function especieIncompatible(informe: Pick<InformeExtraido, 'especieDetec
 
 // ─── Bandeja de verificación ───────────────────────────────────────────────
 
+export interface TramoEditable {
+  clave: string;
+  operador: OperadorTramo;
+  min: string;
+  max: string;
+  etiqueta: string;
+  nivel: NivelTramo;
+}
+
 /** Fila editable de la bandeja. Todo texto: es lo que la persona teclea. */
 export interface FilaVerificacion {
   clave: string;
+  id?: string;
   analito: string;
   valor: string;
   unidad: string;
   min: string;
   max: string;
+  modoRango?: 'clasico' | 'tramos';
+  tramos?: TramoEditable[];
+  valorCorruptoOriginal?: string | null;
   origen: Confianza;
   editada: boolean;
 }
 
+export function tramoATramoEditable(t: TramoReferencia, clave: string): TramoEditable {
+  return {
+    clave,
+    operador: t.operador,
+    min: t.min !== null ? formatearNumero(t.min) : '',
+    max: t.max !== null ? formatearNumero(t.max) : '',
+    etiqueta: t.etiqueta,
+    nivel: t.nivel,
+  };
+}
+
+export function tramoEditableATramo(t: TramoEditable, miles = false): TramoReferencia {
+  const op = t.operador;
+  const parsedMin = t.min.trim() ? parsearNumero(t.min, miles) : null;
+  const parsedMax = t.max.trim() ? parsearNumero(t.max, miles) : null;
+  return {
+    operador: op,
+    min: op === '<' || op === '<=' ? null : parsedMin,
+    max: op === '>' || op === '>=' ? null : parsedMax,
+    etiqueta: t.etiqueta.trim(),
+    nivel: t.nivel,
+  };
+}
+
+export function pistaFechaCorrupta(valor: string | null | undefined): string | null {
+  if (!esValorFechaCorrupta(valor)) return null;
+  const iso = normalizarFechaSolo(String(valor));
+  if (!iso) {
+    return 'Google Sheets convirtió este valor en una fecha. Verifica el número exacto en tu informe original.';
+  }
+  const [, mes, dia] = iso.split('-');
+  const dNum = Number(dia);
+  const mNum = Number(mes);
+  return `Google Sheets convirtió este valor en fecha ${dia}/${mes}; verifica el número en tu informe, p. ej. ${dNum},${mNum}.`;
+}
+
 export function filaDesdeExtraida(f: FilaExtraida, clave: string): FilaVerificacion {
+  if (f.tramos && f.tramos.length >= 2) {
+    return {
+      clave,
+      analito: f.analito,
+      valor: f.valorNum !== null ? formatearNumero(f.valorNum) : f.valorTexto ?? '',
+      unidad: f.unidad,
+      min: '',
+      max: '',
+      modoRango: 'tramos',
+      tramos: f.tramos.map((t, idx) => tramoATramoEditable(t, `${clave}-t${idx}`)),
+      origen: f.confianza,
+      editada: false,
+    };
+  }
   return {
     clave,
     analito: f.analito,
@@ -812,11 +1491,55 @@ export function filaDesdeExtraida(f: FilaExtraida, clave: string): FilaVerificac
   };
 }
 
+const CONFIANZAS_VALIDAS: ReadonlySet<string> = new Set(['ALTA', 'MEDIA', 'BAJA', 'MANUAL', 'CORREGIDO']);
+
+export function filaDesdeResultado(
+  r: ResultadoMinimo & { extractionConfidence?: string | null },
+  clave: string,
+): FilaVerificacion {
+  const recuento = esUnidadDeRecuento(r.unit);
+  const corrupto = esValorFechaCorrupta(r.value);
+  const ref = parsearRangoReferencia(r.referenceRange, recuento);
+  const origenBruto = String(r.extractionConfidence ?? '').trim().toUpperCase();
+  const origen = (CONFIANZAS_VALIDAS.has(origenBruto) ? origenBruto : 'MANUAL') as Confianza;
+
+  let modoRango: 'clasico' | 'tramos' = 'clasico';
+  let tramos: TramoEditable[] | undefined;
+  let min = '';
+  let max = '';
+
+  if (ref.tipo === 'tramos') {
+    modoRango = 'tramos';
+    tramos = ref.tramos.map((t, idx) => tramoATramoEditable(t, `${clave}-t${idx}`));
+  } else if (ref.tipo === 'clasico') {
+    min = ref.min !== null ? formatearNumero(ref.min) : '';
+    max = ref.max !== null ? formatearNumero(ref.max) : '';
+  } else if (ref.tipo === 'cualitativo') {
+    min = ref.texto;
+  }
+
+  return {
+    clave,
+    id: r.id,
+    analito: r.parameterName,
+    valor: corrupto ? '' : String(r.value ?? ''),
+    unidad: String(r.unit ?? ''),
+    min,
+    max,
+    modoRango,
+    ...(tramos ? { tramos } : {}),
+    ...(corrupto ? { valorCorruptoOriginal: String(r.value) } : {}),
+    origen,
+    editada: false,
+  };
+}
+
 export function filaVacia(clave: string): FilaVerificacion {
   return { clave, analito: '', valor: '', unidad: '', min: '', max: '', origen: 'MANUAL', editada: false };
 }
 
 export interface ResultadoParaGuardar {
+  id?: string;
   parameterName: string;
   value: string;
   unit: string;
@@ -831,14 +1554,41 @@ export interface ValidacionFila {
   errores: string[];
 }
 
-/** Lo que la tabla enseña junto a cada fila mientras se edita. */
-export function validarFila(f: FilaVerificacion): ValidacionFila {
+export interface ValidacionFilaDetallada extends ValidacionFila {
+  etiquetaEstado: string;
+  alertasTramos: AlertaTramos[];
+}
+
+/** Validación completa para filas clásicas o multi-tramo (conserva alertas no bloqueantes). */
+export function validarFilaDetallada(f: FilaVerificacion): ValidacionFilaDetallada {
   const errores: string[] = [];
+  const recuento = esUnidadDeRecuento(f.unidad);
   if (!f.analito.trim()) errores.push('Falta el analito.');
   if (!f.valor.trim()) errores.push('Falta el valor.');
-  const num = parsearNumero(f.valor.replace(/^[<>]=?\s*/, ''), esUnidadDeRecuento(f.unidad));
-  const min = f.min.trim() ? parsearNumero(f.min, esUnidadDeRecuento(f.unidad)) : null;
-  const max = f.max.trim() ? parsearNumero(f.max, esUnidadDeRecuento(f.unidad)) : null;
+  const num = parsearNumero(f.valor.replace(/^[<>]=?\s*/, ''), recuento);
+
+  if (f.modoRango === 'tramos') {
+    if (f.valor.trim() && num === null) errores.push('Con varios tramos, el valor debe ser un número.');
+    if (!f.unidad.trim()) errores.push('Falta la unidad: sin ella el valor no se puede comparar.');
+    const editables = f.tramos ?? [];
+    if (editables.length < 2) {
+      errores.push('Agrega al menos 2 tramos para usar rangos por niveles.');
+    }
+    const tramosParsed = editables.map((t) => tramoEditableATramo(t, recuento));
+    const alertas = validarTramos(tramosParsed);
+    for (const a of alertas) {
+      if (a.tipo === 'TRAMO_INVALIDO') errores.push(a.mensaje);
+    }
+    const alertasTramos = alertas.filter((a) => a.tipo !== 'TRAMO_INVALIDO');
+    if (num !== null && tramosParsed.length >= 2 && !alertas.some((a) => a.tipo === 'TRAMO_INVALIDO')) {
+      const ev = evaluarValorContraReferencia(f.valor, { tipo: 'tramos', tramos: tramosParsed }, f.unidad);
+      return { estado: ev.estado, etiquetaEstado: ev.etiquetaEstado, errores, alertasTramos };
+    }
+    return { estado: 'SIN_RANGO', etiquetaEstado: ETIQUETA_ESTADO.SIN_RANGO, errores, alertasTramos };
+  }
+
+  const min = f.min.trim() ? parsearNumero(f.min, recuento) : null;
+  const max = f.max.trim() ? parsearNumero(f.max, recuento) : null;
   const minEsTexto = f.min.trim() !== '' && min === null;
   if (num !== null) {
     if (minEsTexto) errores.push('El mínimo debe ser un número.');
@@ -849,25 +1599,48 @@ export function validarFila(f: FilaVerificacion): ValidacionFila {
   const estado = num !== null
     ? estadoFrenteARango(num, min, max)
     : estadoFrenteARango(null, null, null, f.valor, minEsTexto ? f.min : null);
+  return { estado, etiquetaEstado: ETIQUETA_ESTADO[estado], errores, alertasTramos: [] };
+}
+
+/** Lo que la tabla enseña junto a cada fila mientras se edita. */
+export function validarFila(f: FilaVerificacion): ValidacionFila {
+  const { estado, errores } = validarFilaDetallada(f);
   return { estado, errores };
 }
 
 export function filaAResultado(f: FilaVerificacion, verificadoEn: string): ResultadoParaGuardar {
   const recuento = esUnidadDeRecuento(f.unidad);
   const num = parsearNumero(f.valor, recuento);
-  const min = parsearNumero(f.min, recuento);
-  const max = parsearNumero(f.max, recuento);
-  const { estado } = validarFila(f);
-  const referencia = num !== null ? formatearRango(min, max) : f.min.trim();
-  return {
+  const { estado } = validarFilaDetallada(f);
+
+  let referencia = '';
+  if (f.modoRango === 'tramos' && f.tramos && f.tramos.length >= 2) {
+    const tramosParsed = f.tramos.map((t) => tramoEditableATramo(t, recuento));
+    referencia = serializarRangoTramos(tramosParsed);
+  } else {
+    const min = parsearNumero(f.min, recuento);
+    const max = parsearNumero(f.max, recuento);
+    referencia = num !== null ? formatearRango(min, max) : f.min.trim();
+  }
+
+  const extractionConfidence: Confianza =
+    (f.id && f.editada) || (f.editada && f.origen !== 'MANUAL')
+      ? 'CORREGIDO'
+      : f.origen === 'MANUAL'
+        ? 'MANUAL'
+        : f.origen;
+
+  const resultado: ResultadoParaGuardar = {
     parameterName: f.analito.trim(),
     value: num !== null ? formatearNumero(num) : f.valor.trim(),
     unit: f.unidad.trim(),
     referenceRange: referencia,
     isAbnormal: estaFueraDeRango(estado),
-    extractionConfidence: f.origen === 'MANUAL' ? 'MANUAL' : f.editada ? 'CORREGIDO' : f.origen,
+    extractionConfidence,
     verifiedBy: `${MARCA_VERIFICACION}:${verificadoEn}`,
   };
+  if (f.id) resultado.id = f.id;
+  return resultado;
 }
 
 // ─── Comparativo histórico ─────────────────────────────────────────────────
@@ -879,6 +1652,26 @@ export interface ExamenMinimo {
   orderedDate: string;
   performedDate?: string | null;
   laboratory?: string | null;
+  deletedAt?: string | null;
+}
+
+export interface HallazgoAlterado {
+  clave: string;
+  examId: string;
+  resultId: string;
+  nombre: string;
+  valorTexto: string;
+  unidad: string;
+  fecha: string;
+  estado: EstadoRango;
+  etiquetaEstado: string;
+  prioridad: 1 | 2;
+}
+
+export interface ResumenHallazgosAlterados {
+  visibles: HallazgoAlterado[];
+  totalAlterados: number;
+  restantes: number;
 }
 
 export interface ResultadoMinimo {
@@ -899,6 +1692,9 @@ export interface PuntoSerie {
   min: number | null;
   max: number | null;
   estado: EstadoRango;
+  etiquetaEstado: string;
+  rangoTexto?: string | null;
+  valorCorrupto?: boolean;
   verificado: boolean;
 }
 
@@ -998,11 +1794,13 @@ export function construirComparativo(
       const unidad = normalizarUnidad(unidadOriginal);
       const clave = `${codigo}|${unidad}`;
       const recuento = esUnidadDeRecuento(unidadOriginal);
-      const valorNum = parsearNumero(String(r.value ?? '').replace(/^[<>]=?\s*/, ''), recuento);
+      const valorCorrupto = esValorFechaCorrupta(r.value);
+      const valorNum = valorCorrupto
+        ? null
+        : parsearNumero(String(r.value ?? '').replace(/^[<>]=?\s*/, ''), recuento);
       const rango = parsearRango(r.referenceRange, recuento);
-      const estado = valorNum !== null
-        ? estadoFrenteARango(valorNum, rango.min, rango.max)
-        : estadoFrenteARango(null, null, null, r.value, r.referenceRange);
+      const evaluacion = evaluarValorContraReferencia(r.value, r.referenceRange, unidadOriginal);
+      const estado = evaluacion.estado;
 
       let serie = series.get(clave);
       if (!serie) {
@@ -1029,6 +1827,9 @@ export function construirComparativo(
         min: rango.min,
         max: rango.max,
         estado,
+        etiquetaEstado: evaluacion.etiquetaEstado,
+        rangoTexto: r.referenceRange ?? null,
+        valorCorrupto,
         verificado: Boolean(r.verifiedBy && String(r.verifiedBy).trim()),
       });
       if (!unidadesPorCodigo.has(codigo)) unidadesPorCodigo.set(codigo, new Set());
@@ -1067,12 +1868,99 @@ export function construirComparativo(
   return { columnas, series: ordenadas };
 }
 
+/**
+ * Resume únicamente los hallazgos alterados VIGENTES de un paciente para la
+ * «Nota médica relevante».
+ *
+ * Evalúa **todos** los exámenes activos (no solo los 6 del comparativo) y
+ * toma estrictamente el último resultado no eliminado por analito canónico y
+ * unidad normalizada. Excluye `NORMAL`, `SIN_RANGO` y valores con fecha
+ * corrupta (`esValorFechaCorrupta`), ordena críticos (rojo, prioridad 1) antes
+ * que intermedios (`PRECAUCION`, ámbar, prioridad 2), y limita a `maximo` (4).
+ */
+export function resumirHallazgosAlterados(
+  examenes: readonly ExamenMinimo[],
+  resultadosPorExamen: Record<string, readonly ResultadoMinimo[] | undefined>,
+  memberId: string,
+  opciones: { especie?: Especie; maximo?: number } = {},
+): ResumenHallazgosAlterados {
+  const especie = opciones.especie ?? 'HUMANO';
+  const maximo = Math.max(1, opciones.maximo ?? 4);
+
+  const ordenados = examenes
+    .filter((e) => e.memberId === memberId && !e.deletedAt)
+    .sort((a, b) => fechaDeExamen(a).localeCompare(fechaDeExamen(b)) || a.id.localeCompare(b.id));
+
+  const ultimoPorClave = new Map<
+    string,
+    { examId: string; fecha: string; codigo: string; resultado: ResultadoMinimo }
+  >();
+
+  for (const examen of ordenados) {
+    const fecha = fechaDeExamen(examen);
+    const vistosEnExamen = new Set<string>();
+    for (const r of resultadosPorExamen[examen.id] ?? []) {
+      const codigo = codigoCanonico(r.parameterName, especie);
+      const unidadNorm = normalizarUnidad(r.unit ?? '');
+      const clave = `${codigo}|${unidadNorm}`;
+      if (vistosEnExamen.has(clave)) continue;
+      vistosEnExamen.add(clave);
+      ultimoPorClave.set(clave, { examId: examen.id, fecha, codigo, resultado: r });
+    }
+  }
+
+  const alterados: HallazgoAlterado[] = [];
+  for (const [clave, item] of ultimoPorClave.entries()) {
+    const { resultado, examId, fecha, codigo } = item;
+    if (esValorFechaCorrupta(resultado.value)) continue;
+    const ev = evaluarValorContraReferencia(resultado.value, resultado.referenceRange, resultado.unit);
+    if (!estaFueraDeRango(ev.estado)) continue;
+
+    const unidadLimpia = String(resultado.unit ?? '').trim();
+    const recuento = esUnidadDeRecuento(unidadLimpia);
+    const num = parsearNumero(String(resultado.value ?? '').replace(/^[<>]=?\s*/, ''), recuento);
+    const valorTexto =
+      num !== null
+        ? num.toLocaleString('es-CO', { maximumFractionDigits: 4 })
+        : String(resultado.value ?? '').trim();
+
+    alterados.push({
+      clave,
+      examId,
+      resultId: resultado.id,
+      nombre: nombreCanonico(codigo, resultado.parameterName),
+      valorTexto,
+      unidad: unidadLimpia,
+      fecha,
+      estado: ev.estado,
+      etiquetaEstado: ev.etiquetaEstado,
+      prioridad: ev.estado === 'PRECAUCION' ? 2 : 1,
+    });
+  }
+
+  alterados.sort(
+    (a, b) =>
+      a.prioridad - b.prioridad ||
+      b.fecha.localeCompare(a.fecha) ||
+      a.nombre.localeCompare(b.nombre, 'es'),
+  );
+
+  const visibles = alterados.slice(0, maximo);
+  return {
+    visibles,
+    totalAlterados: alterados.length,
+    restantes: Math.max(0, alterados.length - visibles.length),
+  };
+}
+
 // ─── Textos ────────────────────────────────────────────────────────────────
 
 export const ETIQUETA_ESTADO: Record<EstadoRango, string> = {
   BAJO: 'Bajo',
   NORMAL: 'Normal',
   ALTO: 'Alto',
+  PRECAUCION: 'Precaución',
+  ALTERADO: 'Alterado',
   FUERA: 'Fuera de referencia',
   SIN_RANGO: 'Sin rango',
 };

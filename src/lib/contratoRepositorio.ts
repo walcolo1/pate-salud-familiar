@@ -52,6 +52,7 @@ export const METODOS_ESCRITURA: readonly string[] = [
   'saveExam',
   'darDeBajaExam',
   'saveExamResults',
+  'darDeBajaExamResult',
   'saveDocument',
   'darDeBajaDocument',
   'saveHistoryEvent',

@@ -337,6 +337,15 @@ interface AppContextProps {
     results: Omit<ExamResult, 'id' | 'examId' | 'recordedAt'>[],
     opciones?: { sinHistorial?: boolean },
   ) => void;
+  updateExam: (
+    examId: string,
+    cambios: Partial<Omit<MedicalExam, 'id' | 'memberId'>>,
+    resultadosFinales?: Array<Omit<ExamResult, 'id' | 'examId' | 'recordedAt'> & { id?: string; recordedAt?: string }>,
+    idsResultadosEliminados?: string[],
+  ) => void;
+  updateExamResult: (examId: string, memberId: string, resultado: ExamResult) => void;
+  deleteExamResult: (examId: string, memberId: string, resultId: string) => void;
+  deleteExam: (examId: string, memberId: string) => void;
   uploadDocument: (memberId: string, doc: { fileName: string; fileType: string; description?: string }, file?: File) => Promise<string>;
   abrirDocumento: (doc: ClinicalDocument) => Promise<void>;
   cerrarVisorDocumento: () => void;
@@ -3407,6 +3416,110 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     });
   };
 
+  const updateExam = (
+    examId: string,
+    cambios: Partial<Omit<MedicalExam, 'id' | 'memberId'>>,
+    resultadosFinales?: Array<Omit<ExamResult, 'id' | 'examId' | 'recordedAt'> & { id?: string; recordedAt?: string }>,
+    idsResultadosEliminados?: string[],
+  ) => {
+    const actual = examsRef.current.find((e) => e.id === examId);
+    if (!actual) return;
+    const nowIso = new Date().toISOString();
+    const actualizado: MedicalExam = {
+      ...actual,
+      ...cambios,
+      id: actual.id,
+      memberId: actual.memberId,
+      updatedAt: nowIso,
+      syncStatus: 'PENDING_SYNC',
+    };
+    setExams((prev) => prev.map((e) => (e.id === examId ? actualizado : e)));
+
+    const previos = examResultsRef.current[examId] ?? [];
+    let listaFinal: ExamResult[] | null = null;
+    let idsBaja: string[] = [];
+
+    if (resultadosFinales !== undefined) {
+      const marcaBase = Date.now();
+      listaFinal = resultadosFinales.map((r, index) => ({
+        ...r,
+        id: r.id || `res-${marcaBase}-${index}`,
+        examId,
+        recordedAt: r.recordedAt || nowIso,
+      }));
+      const vigentesIds = new Set(listaFinal.map((r) => r.id));
+      const bajasSet = new Set<string>(idsResultadosEliminados ?? []);
+      for (const prev of previos) {
+        if (!vigentesIds.has(prev.id)) bajasSet.add(prev.id);
+      }
+      idsBaja = [...bajasSet].filter(Boolean);
+      setExamResults((prev) => ({ ...prev, [examId]: listaFinal! }));
+    } else if (idsResultadosEliminados && idsResultadosEliminados.length > 0) {
+      const bajasSet = new Set(idsResultadosEliminados);
+      idsBaja = [...bajasSet].filter(Boolean);
+      setExamResults((prev) => ({
+        ...prev,
+        [examId]: (prev[examId] ?? []).filter((r) => !bajasSet.has(r.id)),
+      }));
+    }
+
+    persistirPorMutacion(async (repo, ctx) => {
+      await repo.saveExam(ctx, actualizado);
+      if (listaFinal && listaFinal.length > 0) {
+        await repo.saveExamResults(ctx, examId, listaFinal, actual.memberId);
+      }
+      for (const resId of idsBaja) {
+        await repo.darDeBajaExamResult(ctx, resId, actual.memberId);
+      }
+    });
+  };
+
+  const updateExamResult = (examId: string, memberId: string, resultado: ExamResult) => {
+    const normalizado: ExamResult = { ...resultado, examId };
+    setExamResults((prev) => {
+      const lista = prev[examId] ?? [];
+      const existe = lista.some((r) => r.id === normalizado.id);
+      return {
+        ...prev,
+        [examId]: existe
+          ? lista.map((r) => (r.id === normalizado.id ? normalizado : r))
+          : [...lista, normalizado],
+      };
+    });
+
+    persistirPorMutacion(async (repo, ctx) => {
+      await repo.saveExamResults(ctx, examId, [normalizado], memberId);
+    });
+  };
+
+  const deleteExamResult = (examId: string, memberId: string, resultId: string) => {
+    setExamResults((prev) => ({
+      ...prev,
+      [examId]: (prev[examId] ?? []).filter((r) => r.id !== resultId),
+    }));
+
+    persistirPorMutacion(async (repo, ctx) => {
+      await repo.darDeBajaExamResult(ctx, resultId, memberId);
+    });
+  };
+
+  const deleteExam = (examId: string, memberId: string) => {
+    const previos = examResultsRef.current[examId] ?? [];
+    setExams((prev) => prev.filter((e) => e.id !== examId));
+    setExamResults((prev) => {
+      const copia = { ...prev };
+      delete copia[examId];
+      return copia;
+    });
+
+    persistirPorMutacion(async (repo, ctx) => {
+      await repo.darDeBajaExam(ctx, examId, memberId);
+      for (const r of previos) {
+        await repo.darDeBajaExamResult(ctx, r.id, memberId);
+      }
+    });
+  };
+
   const connectDrive = async (): Promise<string | null> => {
     if (origenDatosRef.current === 'DEMO') return null;
     const activa = sesionBackend().url() !== null;
@@ -5176,9 +5289,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           ...(datos.miAcceso?.rol ? { rolUltimo: datos.miAcceso.rol } : {}),
           ...(datos.despliegueAntiguo === true
             ? {
-                requiereActualizacion: true,
-                ...(!previo?.versionBackend ? { versionBackend: 'e7' } : {}),
-              }
+              requiereActualizacion: true,
+              ...(!previo?.versionBackend ? { versionBackend: 'e7' } : {}),
+            }
             : datos.despliegueAntiguo === false
               ? { requiereActualizacion: false }
               : {}),
@@ -5913,6 +6026,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       addCheckup,
       addVaccine,
       addExam,
+      updateExam,
+      updateExamResult,
+      deleteExamResult,
+      deleteExam,
       uploadDocument,
       abrirDocumento,
       cerrarVisorDocumento,

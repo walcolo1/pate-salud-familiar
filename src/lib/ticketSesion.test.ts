@@ -17,8 +17,16 @@ import {
   verificarTicket,
 } from './autenticacion';
 import { SesionGoogle, tokenFalsoParaPruebas, type PuertoTicket } from './sesionGoogle';
-import { CLAVE_TICKET, CLAVE_TICKET_LEGADO, leerTicketGuardado, puertoTicket } from './ticketSesion';
-import { CLAVE_GRUPOS_POR_CUENTA } from './registroGrupos';
+import {
+  CLAVE_TICKET,
+  CLAVE_TICKET_LEGADO,
+  descartarSesionInvalida,
+  inspeccionarSesionParaArranque,
+  leerTicketGuardado,
+  puertoTicket,
+  validarSesionEnServidor,
+} from './ticketSesion';
+import { agregarOActivarGrupo, CLAVE_GRUPOS_POR_CUENTA } from './registroGrupos';
 import { debeEliminarse } from './purgaLocal';
 import { ACCIONES } from './router';
 
@@ -480,5 +488,151 @@ describe('ticket de sesión · almacén del navegador (pate:sesion:v2 particiona
     const fetch = vi.fn(async () => new Response(JSON.stringify({ ok: true, data: { ticket: 'eyJ.a.b' } })));
     const p = puertoTicket({ almacen: () => almacen(), url: () => URL, fetch: fetch as unknown as typeof globalThis.fetch });
     expect(await p.canjear('cred')).toBeNull();
+  });
+
+  it('validarSesion y cerrarSesion están declarados en ACCIONES y cableados en Auth.gs / Router.gs', () => {
+    expect(ACCIONES.validarSesion).toEqual({ verbo: 'LISTAR_PACIENTES' });
+    expect(ACCIONES.cerrarSesion).toEqual({ verbo: 'LISTAR_PACIENTES' });
+
+    const auth = readFileSync(join(process.cwd(), 'apps-script', 'plantilla', 'Auth.gs'), 'utf8');
+    const router = readFileSync(join(process.cwd(), 'apps-script', 'plantilla', 'Router.gs'), 'utf8');
+    expect(auth).toMatch(/SESIONES_ACTIVAS_V1/);
+    expect(auth).toMatch(/SESIONES_REVOCADAS_V1/);
+    expect(auth).toMatch(/SESION_DIAS_VIGENCIA/);
+    expect(auth).toMatch(/function validarSesion\(/);
+    expect(auth).toMatch(/function cerrarSesion\(/);
+    expect(router).toMatch(/validarSesion: function \(payload, acceso, identidad\)/);
+    expect(router).toMatch(/cerrarSesion: function \(payload, acceso, identidad\)/);
+  });
+
+  it('inspeccionarSesionParaArranque distingue ausencia, validez, vencimiento y corrupción sin guardar PII', () => {
+    expect(inspeccionarSesionParaArranque(almacen(), AHORA)).toEqual({ estado: 'SIN_SESION' });
+    expect(
+      inspeccionarSesionParaArranque(almacen({ [CLAVE_TICKET]: '{json-corrupto' }), AHORA),
+    ).toMatchObject({ estado: 'INVALIDA_LOCAL' });
+
+    const a = almacen();
+    agregarOActivarGrupo(a, SUB_1, { urlBackend: URL, aliasFamilia: 'Familia Ficticia' });
+    const { ticket } = emitirTicket(TITULAR, FIRMAR, AHORA);
+    puertoTicket({ almacen: () => a, sub: () => SUB_1, url: () => URL }).guardar(ticket);
+
+    const lista = inspeccionarSesionParaArranque(a, AHORA + 1_000);
+    expect(lista).toMatchObject({
+      estado: 'LISTA',
+      ticket,
+      urlBackend: URL,
+      aliasFamilia: 'Familia Ficticia',
+    });
+
+    // Pasados los 30 días, se detecta como vencida localmente
+    const vencida = inspeccionarSesionParaArranque(a, AHORA + VIGENCIA_TICKET_MS + 1);
+    expect(vencida).toMatchObject({ estado: 'INVALIDA_LOCAL' });
+
+    descartarSesionInvalida(a, lista.estado === 'LISTA' ? lista.particion : undefined);
+    expect(a.datos[CLAVE_TICKET]).toBeUndefined();
+    expect(a.datos[CLAVE_GRUPOS_POR_CUENTA]).toBeDefined();
+  });
+
+  it('validarSesionEnServidor distingue sesión válida, revocada y fallo de red (sin revocar en offline)', async () => {
+    const { ticket } = emitirTicket(TITULAR, FIRMAR, AHORA);
+
+    const fetchOk = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          ok: true,
+          data: {
+            valida: true,
+            email: TITULAR,
+            sub: SUB_1,
+            nombre: 'Titular Ficticio',
+            rol: 'TITULAR',
+          },
+        }),
+      ),
+    );
+    await expect(
+      validarSesionEnServidor(URL, ticket, fetchOk as unknown as typeof globalThis.fetch),
+    ).resolves.toEqual({
+      estado: 'VALIDA',
+      email: TITULAR,
+      sub: SUB_1,
+      nombre: 'Titular Ficticio',
+      rol: 'TITULAR',
+    });
+
+    const fetchRevocada = vi.fn(async () =>
+      new Response(JSON.stringify({ ok: false, error: 'TOKEN_INVALIDO' })),
+    );
+    await expect(
+      validarSesionEnServidor(URL, ticket, fetchRevocada as unknown as typeof globalThis.fetch),
+    ).resolves.toMatchObject({
+      estado: 'RECHAZADA',
+      codigo: 'TOKEN_INVALIDO',
+    });
+
+    const fetchSinRed = vi.fn(async () => {
+      throw new Error('Failed to fetch');
+    });
+    await expect(
+      validarSesionEnServidor(URL, ticket, fetchSinRed as unknown as typeof globalThis.fetch),
+    ).resolves.toMatchObject({
+      estado: 'ERROR_RED',
+    });
+  });
+
+  it('olvidar() revoca el ticket en el servidor (cerrarSesion) y borra la copia local', async () => {
+    reloj.ahora = AHORA;
+    const a = almacen();
+    const { ticket } = emitirTicket(TITULAR, FIRMAR, AHORA);
+    const llamadas: Array<{ accion: string; idToken: string; keepalive?: boolean }> = [];
+    const fetchEspia = vi.fn(async (_input: unknown, init?: RequestInit) => {
+      const cuerpo = JSON.parse(String(init?.body ?? '{}')) as { accion: string; idToken: string };
+      llamadas.push({ accion: cuerpo.accion, idToken: cuerpo.idToken, keepalive: init?.keepalive });
+      return new Response(JSON.stringify({ ok: true, data: { cerrada: true } }));
+    });
+
+    const p = puertoTicket({
+      almacen: () => a,
+      sub: () => SUB_1,
+      url: () => URL,
+      fetch: fetchEspia as unknown as typeof globalThis.fetch,
+    });
+    p.guardar(ticket);
+    const { s } = sesion(p);
+    expect(s.conTicket).toBe(true);
+
+    s.olvidar();
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(llamadas).toEqual([{ accion: 'cerrarSesion', idToken: ticket, keepalive: true }]);
+    expect(a.datos[CLAVE_TICKET]).toBeUndefined();
+  });
+
+  it('sincronizarContexto() reanuda el canje en vuelo cuando abrirSesion tarda más que signIn', async () => {
+    reloj.ahora = AHORA;
+    const { ticket } = emitirTicket(TITULAR, FIRMAR, AHORA);
+    let llamadas = 0;
+    let resolverPrimero: (t: string | null) => void = () => {};
+
+    const m = puertoEnMemoria();
+    m.responder(() => {
+      llamadas += 1;
+      if (llamadas === 1) {
+        return new Promise((r) => {
+          resolverPrimero = r;
+        });
+      }
+      return Promise.resolve(ticket);
+    });
+
+    const { s } = sesion(m.puerto);
+    s.recibir(tokenFalsoParaPruebas(AHORA + 60 * 60 * 1000));
+    // signIn ejecuta sincronizarContexto() a los 800 ms mientras el primer canje sigue en vuelo
+    s.sincronizarContexto();
+    resolverPrimero(ticket);
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(s.conTicket).toBe(true);
+    expect(m.guardado()).toBe(ticket);
   });
 });

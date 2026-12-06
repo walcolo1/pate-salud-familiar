@@ -1,7 +1,8 @@
 'use client';
 
 import React, { useEffect } from 'react';
-import { descripcionEdad } from '@/lib/edad';
+import { descripcionEdad, formatearFechaCortaEs } from '@/lib/edad';
+import { resumirHallazgosAlterados } from '@/lib/resultadosLaboratorio';
 import EstadoError from '@/components/ui/EstadoError';
 import EstadoCarga from '@/components/ui/EstadoCarga';
 import Link from 'next/link';
@@ -59,7 +60,9 @@ export default function MemberDetailPage() {
     user, 
     members, 
     appointments, 
-    vaccines, 
+    vaccines,
+    exams,
+    examResults,
     isLoading,
     inactivateMember,
     reactivateMember,
@@ -129,6 +132,7 @@ export default function MemberDetailPage() {
   };
 
   const edad = descripcionEdad(member.birthDate);
+  const fechaNacimientoLegible = formatearFechaCortaEs(member.birthDate);
 
   // Stats for badges
   const nextAppt = appointments
@@ -143,6 +147,14 @@ export default function MemberDetailPage() {
 
   const activePrescriptions = medicationPrescriptions
     .filter(p => p.memberId === id && p.status === 'ACTIVE' && !p.deletedAt).length;
+
+  const resumenHallazgos = resumirHallazgosAlterados(exams, examResults, member.id, {
+    especie: 'HUMANO',
+    maximo: 4,
+  });
+  const tieneNotaManual = Boolean(member.notes && member.notes.trim().length > 0);
+  const mostrarNotaRelevante = tieneNotaManual || resumenHallazgos.totalAlterados > 0;
+  const hayHallazgoCritico = resumenHallazgos.visibles.some((h) => h.prioridad === 1);
 
   const categories = [
     {
@@ -290,7 +302,10 @@ export default function MemberDetailPage() {
           <div className="flex flex-wrap items-center justify-center md:justify-start gap-2.5 text-xs font-semibold text-slate-500">
             <span>{relationshipMap[member.relationship]}</span>
             <span>·</span>
-            <span>{edad ?? 'Edad no registrada'} ({member.birthDate})</span>
+            <span>
+              {edad ?? 'Edad no registrada'}
+              {fechaNacimientoLegible ? ` (${fechaNacimientoLegible})` : ''}
+            </span>
             {member.bloodType && member.bloodType !== 'UNKNOWN' && (
               <>
                 <span>·</span>
@@ -313,13 +328,91 @@ export default function MemberDetailPage() {
         </div>
       </section>
 
-      {/* Notes / warning banner */}
-      {member.notes && (
-        <section className="flex gap-3.5 p-4 bg-rose-50 border border-rose-100 rounded-2xl">
-          <ShieldAlert className="h-5.5 w-5.5 text-rose-500 shrink-0 mt-0.5" />
-          <div>
-            <h4 className="text-xs font-extrabold text-rose-800 leading-none mb-1">Nota médica relevante</h4>
-            <p className="text-xs text-rose-700/80 leading-relaxed font-semibold">{member.notes}</p>
+      {/* Notes / warning banner + últimos hallazgos de exámenes (Fase D) */}
+      {mostrarNotaRelevante && (
+        <section
+          aria-labelledby="titulo-nota-relevante"
+          className={`flex gap-3.5 p-4 rounded-2xl border ${
+            tieneNotaManual || hayHallazgoCritico
+              ? 'bg-rose-50 border-rose-200'
+              : 'bg-amber-50 border-amber-200'
+          }`}
+        >
+          <ShieldAlert
+            aria-hidden
+            className={`h-5 w-5 shrink-0 mt-0.5 ${
+              tieneNotaManual || hayHallazgoCritico ? 'text-rose-700' : 'text-amber-800'
+            }`}
+          />
+          <div className="flex-1 min-w-0">
+            <h4 id="titulo-nota-relevante" className="text-sm font-extrabold text-slate-900 leading-tight mb-1.5">
+              Nota médica relevante
+            </h4>
+            {tieneNotaManual && (
+              <p className="text-xs text-slate-800 leading-relaxed font-semibold mb-2">
+                {member.notes}
+              </p>
+            )}
+
+            {resumenHallazgos.totalAlterados > 0 && (
+              <div className={tieneNotaManual ? 'pt-2.5 border-t border-rose-200/80' : ''}>
+                <p className="text-xs font-extrabold text-slate-900 mb-2">
+                  Últimos resultados fuera de referencia
+                </p>
+                <ul className="flex flex-col gap-2" aria-label="Resultados recientes fuera de referencia">
+                  {resumenHallazgos.visibles.map((h) => {
+                    const esCritico = h.prioridad === 1;
+                    return (
+                      <li key={h.clave}>
+                        <Link
+                          href={`/members/${id}/exams?examen=${encodeURIComponent(h.examId)}`}
+                          className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border bg-white px-3 py-2 text-xs transition-colors hover:bg-slate-50 ${
+                            esCritico ? 'border-rose-200' : 'border-amber-200'
+                          }`}
+                        >
+                          <span className="min-w-0">
+                            <span className="font-extrabold text-slate-900 block leading-tight">
+                              {h.nombre}
+                            </span>
+                            <span className="text-[11px] font-semibold text-slate-700">
+                              {formatearFechaCortaEs(h.fecha) || h.fecha}
+                            </span>
+                          </span>
+                          <span className="flex items-center gap-2 shrink-0">
+                            <span className="font-black text-slate-900">
+                              {h.valorTexto}
+                              {h.unidad ? ` ${h.unidad}` : ''}
+                            </span>
+                            <span
+                              className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-extrabold uppercase ${
+                                esCritico
+                                  ? 'bg-rose-100 text-rose-900 border-rose-300'
+                                  : 'bg-amber-100 text-amber-900 border-amber-300'
+                              }`}
+                            >
+                              {h.etiquetaEstado}
+                            </span>
+                          </span>
+                        </Link>
+                      </li>
+                    );
+                  })}
+                </ul>
+
+                {resumenHallazgos.totalAlterados > 4 && (
+                  <Link
+                    href={`/members/${id}/exams`}
+                    className="mt-2.5 inline-flex items-center gap-1 text-xs font-extrabold text-teal-800 underline hover:text-teal-900"
+                  >
+                    Ver los {resumenHallazgos.totalAlterados} resultados alterados en Exámenes Clínicos
+                  </Link>
+                )}
+
+                <p className="mt-2.5 text-xs font-semibold leading-relaxed text-slate-700">
+                  Resumen informativo basado únicamente en los rangos de tus últimos informes. No constituye un diagnóstico; consúltalo con tu médico tratante.
+                </p>
+              </div>
+            )}
           </div>
         </section>
       )}

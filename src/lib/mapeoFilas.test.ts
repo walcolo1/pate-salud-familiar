@@ -5,10 +5,13 @@ import {
   celdaALista,
   celdaAValor,
   colapsar,
+  esValorFechaCorrupta,
   estaDadaDeBaja,
   filaDeBaja,
   filaDesdeCeldas,
   listaACelda,
+  normalizarFechaSolo,
+  parsearValorClinicoNumero,
   valorACelda,
   type Descriptor,
 } from './mapeoFilas';
@@ -74,6 +77,44 @@ describe('valores sueltos', () => {
   it('una celda vacía vuelve como null, no como cadena vacía', () => {
     expect(celdaAValor('', undefined)).toBe(null);
     expect(celdaAValor('  hola ', undefined)).toBe('  hola ');
+  });
+
+  it('valorClinico convierte números estrictos y comas colombianas a number real y preserva textos cualitativos', () => {
+    expect(parsearValorClinicoNumero('14,4')).toBe(14.4);
+    expect(parsearValorClinicoNumero('5,84')).toBe(5.84);
+    expect(parsearValorClinicoNumero('14.5')).toBe(14.5);
+    expect(parsearValorClinicoNumero('Negativo')).toBeNull();
+    expect(parsearValorClinicoNumero('< 0.5')).toBeNull();
+    expect(parsearValorClinicoNumero('1:160')).toBeNull();
+    expect(parsearValorClinicoNumero('2026-04-14T05:00:00.000Z')).toBeNull();
+
+    expect(valorACelda('14,4', 'valorClinico')).toBe(14.4);
+    expect(typeof valorACelda('14,4', 'valorClinico')).toBe('number');
+    expect(valorACelda('5,84', 'valorClinico')).toBe(5.84);
+    expect(valorACelda('Negativo', 'valorClinico')).toBe('Negativo');
+    expect(valorACelda('< 0.5', 'valorClinico')).toBe('< 0.5');
+    expect(valorACelda('1:160', 'valorClinico')).toBe('1:160');
+
+    expect(celdaAValor(14.4, 'valorClinico')).toBe('14.4');
+    expect(celdaAValor('Negativo', 'valorClinico')).toBe('Negativo');
+    expect(celdaAValor('', 'valorClinico')).toBeNull();
+  });
+
+  it('fechaSolo normaliza timestamps ISO (UTC-5 Colombia) a YYYY-MM-DD y esValorFechaCorrupta detecta fechas en resultados', () => {
+    expect(normalizarFechaSolo('1985-06-20')).toBe('1985-06-20');
+    expect(normalizarFechaSolo('1985-06-20T05:00:00.000Z')).toBe('1985-06-20');
+    expect(normalizarFechaSolo('1992-06-20T04:00:00.000Z')).toBe('1992-06-20');
+    expect(normalizarFechaSolo('1985-06-20T00:00:00.000Z')).toBe('1985-06-20');
+    expect(normalizarFechaSolo('2026-04-15T01:30:00.000Z')).toBe('2026-04-14');
+    expect(normalizarFechaSolo('2026-02-30')).toBeNull();
+
+    expect(valorACelda('2026-04-14T05:00:00.000Z', 'fechaSolo')).toBe('2026-04-14');
+    expect(celdaAValor('1985-06-20T05:00:00.000Z', 'fechaSolo')).toBe('1985-06-20');
+
+    expect(esValorFechaCorrupta('2026-04-14T05:00:00.000Z')).toBe(true);
+    expect(esValorFechaCorrupta('2026-05-14T05:00:00.000Z')).toBe(true);
+    expect(esValorFechaCorrupta('14.4')).toBe(false);
+    expect(esValorFechaCorrupta('Negativo')).toBe(false);
   });
 });
 

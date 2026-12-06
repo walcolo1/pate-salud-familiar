@@ -33,8 +33,13 @@ export interface CampoMapeado {
    *
    * `lista` junta con comas: una celda tiene que poder leerse, y un JSON dentro
    * de una hoja de cálculo es una celda que nadie entiende.
+   * `valorClinico` escribe números reales (`number`) cuando el dato es un
+   * decimal o entero estricto para evitar la autoconversión de fechas `es_CO`
+   * en Sheets, preservando textos cualitativos (`Negativo`, `< 0.5`).
+   * `fechaSolo` normaliza cualquier timestamp ISO proveniente de Sheets a
+   * `YYYY-MM-DD` (respetando UTC-5 / Colombia).
    */
-  tipo?: 'texto' | 'numero' | 'booleano' | 'lista';
+  tipo?: 'texto' | 'numero' | 'booleano' | 'lista' | 'valorClinico' | 'fechaSolo';
 }
 
 export interface Descriptor {
@@ -230,6 +235,96 @@ export const celdaALista = (v: unknown): string[] =>
     .map((x) => x.trim())
     .filter((x) => x.length > 0);
 
+const RE_ISO_TIMESTAMP =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(Z|[+-]\d{2}:?\d{2})$/;
+const RE_FECHA_YMD = /^(\d{4})-(\d{2})-(\d{2})$/;
+const RE_VALOR_CLINICO_NUM = /^-?\d+(?:[.,]\d+)?$/;
+
+function fechaCalendarioValida(anio: number, mes: number, dia: number): boolean {
+  if (anio < 1900 || anio > 2200 || mes < 1 || mes > 12 || dia < 1 || dia > 31) return false;
+  const dt = new Date(Date.UTC(anio, mes - 1, dia));
+  return (
+    dt.getUTCFullYear() === anio &&
+    dt.getUTCMonth() === mes - 1 &&
+    dt.getUTCDate() === dia
+  );
+}
+
+/**
+ * Detecta si un valor de resultado fue corrompido por autoconversión a fecha
+ * de Google Sheets (`YYYY-MM-DDTHH:mm:ss.sssZ` o `Date`).
+ */
+export function esValorFechaCorrupta(valor: unknown): boolean {
+  if (valor instanceof Date) return Number.isFinite(valor.getTime());
+  if (typeof valor !== 'string') return false;
+  return RE_ISO_TIMESTAMP.test(valor.trim());
+}
+
+/**
+ * Parsea un valor clínico estrictamente numérico (admitiendo coma decimal
+ * colombiana como `"14,4"` o `"5,84"`) a `number` JS real. Rechaza textos
+ * cualitativos (`"Negativo"`), prefijos (`"< 0.5"`, `"+2"`), razones (`"1:160"`)
+ * y fechas ISO.
+ */
+export function parsearValorClinicoNumero(valor: unknown): number | null {
+  if (typeof valor === 'number') return Number.isFinite(valor) ? valor : null;
+  if (typeof valor !== 'string') return null;
+  const t = valor.trim();
+  if (!RE_VALOR_CLINICO_NUM.test(t)) return null;
+  const n = Number(t.replace(',', '.'));
+  return Number.isFinite(n) ? n : null;
+}
+
+/**
+ * Normaliza una fecha sin hora (`YYYY-MM-DD` o timestamp ISO devuelto por
+ * Sheets `getValues()`) a `YYYY-MM-DD`, respetando `UTC-5` (Colombia).
+ */
+export function normalizarFechaSolo(valor: unknown, offsetMinutos = -300): string | null {
+  if (valor === null || valor === undefined) return null;
+  const crudo = valor instanceof Date
+    ? (Number.isFinite(valor.getTime()) ? valor.toISOString() : '')
+    : String(valor).trim();
+  if (!crudo) return null;
+
+  const ymd = RE_FECHA_YMD.exec(crudo);
+  if (ymd) {
+    const a = Number(ymd[1]);
+    const m = Number(ymd[2]);
+    const d = Number(ymd[3]);
+    return fechaCalendarioValida(a, m, d) ? crudo : null;
+  }
+
+  const iso = RE_ISO_TIMESTAMP.exec(crudo);
+  if (!iso) return null;
+
+  const a = Number(iso[1]);
+  const m = Number(iso[2]);
+  const d = Number(iso[3]);
+  const hh = Number(iso[4]);
+  const mm = Number(iso[5]);
+  const ss = Number(iso[6]);
+  const zona = iso[7];
+
+  if (zona !== 'Z') {
+    return fechaCalendarioValida(a, m, d) ? `${iso[1]}-${iso[2]}-${iso[3]}` : null;
+  }
+
+  // Medianoche en UTC (00:00:00) o husos horarios americanos (01:00..08:00 exactos,
+  // como T05:00:00.000Z en Colombia UTC-5 o T04:00:00.000Z en horario de verano).
+  if (mm === 0 && ss === 0 && hh >= 0 && hh <= 8) {
+    return fechaCalendarioValida(a, m, d) ? `${iso[1]}-${iso[2]}-${iso[3]}` : null;
+  }
+
+  const ms = Date.parse(crudo);
+  if (!Number.isFinite(ms)) return null;
+  const desplazada = new Date(ms + offsetMinutos * 60_000);
+  const aDesp = desplazada.getUTCFullYear();
+  const mDesp = desplazada.getUTCMonth() + 1;
+  const dDesp = desplazada.getUTCDate();
+  if (!fechaCalendarioValida(aDesp, mDesp, dDesp)) return null;
+  return `${aDesp}-${String(mDesp).padStart(2, '0')}-${String(dDesp).padStart(2, '0')}`;
+}
+
 /** Un valor del modelo, listo para una celda. */
 export function valorACelda(valor: unknown, tipo: CampoMapeado['tipo']): unknown {
   if (tipo === 'lista') return listaACelda(valor);
@@ -237,6 +332,15 @@ export function valorACelda(valor: unknown, tipo: CampoMapeado['tipo']): unknown
   if (tipo === 'numero') {
     const n = Number(valor);
     return Number.isFinite(n) ? n : '';
+  }
+  if (tipo === 'valorClinico') {
+    if (valor === null || valor === undefined) return '';
+    const num = parsearValorClinicoNumero(valor);
+    if (num !== null) return num;
+    return texto(valor).trim();
+  }
+  if (tipo === 'fechaSolo') {
+    return normalizarFechaSolo(valor) ?? texto(valor).trim();
   }
   return texto(valor);
 }
@@ -248,6 +352,16 @@ export function celdaAValor(celda: unknown, tipo: CampoMapeado['tipo']): unknown
   if (tipo === 'numero') {
     const n = Number(celda);
     return Number.isFinite(n) ? n : null;
+  }
+  if (tipo === 'valorClinico') {
+    if (typeof celda === 'number' && Number.isFinite(celda)) return String(celda);
+    const s = texto(celda);
+    return s.length === 0 ? null : s;
+  }
+  if (tipo === 'fechaSolo') {
+    const s = texto(celda).trim();
+    if (s.length === 0) return null;
+    return normalizarFechaSolo(s) ?? s;
   }
   const s = texto(celda);
   return s.length === 0 ? null : s;

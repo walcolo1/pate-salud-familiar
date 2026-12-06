@@ -6,6 +6,7 @@ import { ConfirmacionProvider } from "@/context/Confirmacion";
 import { AvisosProvider } from "@/context/Avisos";
 import Navbar from "@/components/layout/Navbar";
 import PuertaExpediente from "@/components/layout/PuertaExpediente";
+import RestauradorSesion from "@/components/layout/RestauradorSesion";
 import AvisosDeRecordatorios from "@/components/notificaciones/AvisosDeRecordatorios";
 import Script from "next/script";
 
@@ -63,9 +64,11 @@ export default function RootLayout({
           <ConfirmacionProvider>
             <AppProvider>
               <AvisosDeRecordatorios />
-              <Navbar>
-                <PuertaExpediente>{children}</PuertaExpediente>
-              </Navbar>
+              <RestauradorSesion>
+                <Navbar>
+                  <PuertaExpediente>{children}</PuertaExpediente>
+                </Navbar>
+              </RestauradorSesion>
             </AppProvider>
           </ConfirmacionProvider>
         </AvisosProvider>

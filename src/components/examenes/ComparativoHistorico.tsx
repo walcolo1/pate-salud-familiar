@@ -10,13 +10,24 @@
  */
 
 import React from 'react';
-import { ArrowDown, ArrowUp, Check, Minus, TrendingDown, TrendingUp, Scale } from 'lucide-react';
+import {
+  AlertTriangle,
+  ArrowDown,
+  ArrowUp,
+  Check,
+  Minus,
+  PenLine,
+  Scale,
+  TrendingDown,
+  TrendingUp,
+} from 'lucide-react';
 import {
   AVISO_LEGAL_COMPARATIVO,
   ETIQUETA_ESTADO,
   ETIQUETA_TENDENCIA,
   describirDelta,
   formatearRango,
+  formatearRangoLegible,
   type Comparativo,
   type EstadoRango,
   type SerieAnalito,
@@ -27,6 +38,8 @@ const ESTILO_ESTADO: Record<EstadoRango, string> = {
   NORMAL: 'bg-emerald-50 text-emerald-800 border-emerald-200',
   ALTO: 'bg-rose-50 text-rose-800 border-rose-200',
   BAJO: 'bg-amber-50 text-amber-900 border-amber-200',
+  PRECAUCION: 'bg-amber-50 text-amber-900 border-amber-200',
+  ALTERADO: 'bg-rose-50 text-rose-800 border-rose-200',
   FUERA: 'bg-rose-50 text-rose-800 border-rose-200',
   SIN_RANGO: 'bg-slate-100 text-slate-700 border-slate-200',
 };
@@ -35,18 +48,21 @@ const ICONO_ESTADO: Record<EstadoRango, React.ComponentType<{ className?: string
   NORMAL: Check,
   ALTO: ArrowUp,
   BAJO: ArrowDown,
+  PRECAUCION: AlertTriangle,
+  ALTERADO: AlertTriangle,
   FUERA: ArrowUp,
   SIN_RANGO: Minus,
 };
 
-export function ChipEstado({ estado }: { estado: EstadoRango }) {
+export function ChipEstado({ estado, etiqueta }: { estado: EstadoRango; etiqueta?: string }) {
   const Icono = ICONO_ESTADO[estado];
+  const texto = etiqueta && etiqueta.trim().length > 0 ? etiqueta : ETIQUETA_ESTADO[estado];
   return (
     <span
       className={`inline-flex items-center gap-0.5 rounded-full border px-1.5 py-0.5 text-[10px] font-extrabold uppercase ${ESTILO_ESTADO[estado]}`}
     >
-      <Icono aria-hidden className="h-3 w-3" />
-      {ETIQUETA_ESTADO[estado]}
+      <Icono aria-hidden className="h-3 w-3 shrink-0" />
+      {texto}
     </span>
   );
 }
@@ -90,10 +106,13 @@ function LineaEvolucion({ serie }: { serie: SerieAnalito }) {
   const banda = ultimo.min !== null || ultimo.max !== null
     ? { y1: y(ultimo.max ?? hi), y2: y(ultimo.min ?? lo) }
     : null;
+  const refDescripcion = ultimo
+    ? formatearRangoLegible(ultimo.rangoTexto) || formatearRango(ultimo.min, ultimo.max)
+    : '';
   const descripcion =
     `Evolución de ${serie.nombre} en ${serie.unidad || 'sin unidad'}: ` +
     puntos.map((p) => `${fechaCorta(p.fecha)} ${valorLegible(p.valorNum, p.valorTexto)}`).join(', ') +
-    (banda ? `. Rango del último informe: ${formatearRango(ultimo.min, ultimo.max)}.` : '.');
+    (refDescripcion ? `. Rango del último informe: ${refDescripcion}.` : '.');
   return (
     <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label={descripcion} className="block">
       {banda && (
@@ -110,7 +129,15 @@ function LineaEvolucion({ serie }: { serie: SerieAnalito }) {
           cx={x(i)}
           cy={y(p.valorNum!)}
           r={2.75}
-          className={p.estado === 'NORMAL' ? 'fill-emerald-700' : p.estado === 'SIN_RANGO' ? 'fill-slate-500' : 'fill-rose-700'}
+          className={
+            p.estado === 'NORMAL'
+              ? 'fill-emerald-700'
+              : p.estado === 'PRECAUCION' || p.estado === 'BAJO'
+                ? 'fill-amber-600'
+                : p.estado === 'SIN_RANGO'
+                  ? 'fill-slate-500'
+                  : 'fill-rose-700'
+          }
         />
       ))}
     </svg>
@@ -126,7 +153,17 @@ export function AvisoLegalComparativo() {
   );
 }
 
-export default function ComparativoHistorico({ comparativo }: { comparativo: Comparativo }) {
+export interface ComparativoHistoricoProps {
+  comparativo: Comparativo;
+  puedeEscribir?: boolean;
+  onCorregirResultado?: (examId: string, claveSerie: string) => void;
+}
+
+export default function ComparativoHistorico({
+  comparativo,
+  puedeEscribir = false,
+  onCorregirResultado,
+}: ComparativoHistoricoProps) {
   const { columnas, series } = comparativo;
   return (
     <section aria-labelledby="titulo-comparativo" className="flex flex-col gap-3 rounded-3xl border border-slate-100 bg-white p-5 shadow-sm">
@@ -180,12 +217,17 @@ export default function ComparativoHistorico({ comparativo }: { comparativo: Com
                   <tr key={s.clave} className="align-top" data-serie={s.clave}>
                     <th scope="row" className="sticky left-0 border-b border-slate-100 bg-white py-2.5 pr-3 font-bold text-slate-800">
                       <span className="block">{s.nombre}</span>
-                      <span className="block text-[10px] font-semibold text-slate-500">
+                      <span className="block text-[10px] font-semibold text-slate-600">
                         {s.unidad || 'sin unidad'}
-                        {ultimo && (ultimo.min !== null || ultimo.max !== null) && ` · ref. ${formatearRango(ultimo.min, ultimo.max)}`}
+                        {(() => {
+                          const ref = ultimo
+                            ? formatearRangoLegible(ultimo.rangoTexto) || formatearRango(ultimo.min, ultimo.max)
+                            : '';
+                          return ref ? ` · ref. ${ref}` : '';
+                        })()}
                       </span>
                       {s.otrasUnidades.length > 0 && (
-                        <span className="block text-[10px] font-semibold text-slate-500">
+                        <span className="block text-[10px] font-semibold text-slate-600">
                           También en {s.otrasUnidades.join(', ')}: no se compara
                         </span>
                       )}
@@ -196,10 +238,32 @@ export default function ComparativoHistorico({ comparativo }: { comparativo: Com
                         <td key={c.examId} className="whitespace-nowrap border-b border-slate-100 px-2 py-2.5">
                           {p ? (
                             <span className="flex flex-col items-start gap-1">
-                              <span className="font-black text-slate-800">{valorLegible(p.valorNum, p.valorTexto)}</span>
-                              <ChipEstado estado={p.estado} />
+                              {p.valorCorrupto ? (
+                                <>
+                                  <span className="inline-flex items-center gap-1 rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-extrabold text-amber-900">
+                                    <AlertTriangle aria-hidden className="h-3 w-3 shrink-0" />
+                                    Valor por corregir
+                                  </span>
+                                  {puedeEscribir && onCorregirResultado && (
+                                    <button
+                                      type="button"
+                                      onClick={() => onCorregirResultado(p.examId, s.clave)}
+                                      aria-label={`Corregir ${s.nombre} del ${fechaCorta(p.fecha)}`}
+                                      className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-white px-2 py-1 text-[11px] font-extrabold text-amber-900 hover:bg-amber-50"
+                                    >
+                                      <PenLine aria-hidden className="h-3 w-3" />
+                                      Corregir
+                                    </button>
+                                  )}
+                                </>
+                              ) : (
+                                <>
+                                  <span className="font-black text-slate-800">{valorLegible(p.valorNum, p.valorTexto)}</span>
+                                  <ChipEstado estado={p.estado} etiqueta={p.etiquetaEstado} />
+                                </>
+                              )}
                               {!p.verificado && (
-                                <span className="text-[10px] font-semibold text-slate-500">sin verificar</span>
+                                <span className="text-[10px] font-semibold text-slate-600">sin verificar</span>
                               )}
                             </span>
                           ) : (

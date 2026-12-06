@@ -236,6 +236,7 @@ export interface DataRepository {
     results: ExamResult[],
     memberId?: string,
   ): Promise<void>;
+  darDeBajaExamResult(ctx: RepositoryContext, resultId: string, memberId?: string): Promise<void>;
 
   // ── Documents ─────────────────────────────────────────────────────────────
   saveDocument(ctx: RepositoryContext, doc: ClinicalDocument): Promise<void>;

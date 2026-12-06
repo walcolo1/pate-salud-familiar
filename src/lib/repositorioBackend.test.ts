@@ -226,7 +226,7 @@ describe('lo que no tiene dónde escribirse, lo dice', () => {
     await repo.saveExamResults(CTX, 'e1', [resultado], 'p1');
     const fila = envio(espia).payload!.mutaciones![0].fila;
     expect(fila).toMatchObject({
-      parametro: 'HDL COLESTEROL', valor: '48', unidad: 'mg/dL', rango_referencia: '55 - 85',
+      parametro: 'HDL COLESTEROL', valor: 48, unidad: 'mg/dL', rango_referencia: '55 - 85',
       fuera_de_rango: 'SI', confianza_extraccion: 'ALTA', verificado_por: 'REVISION_HUMANA:2026-10-18',
     });
 
@@ -237,7 +237,7 @@ describe('lo que no tiene dónde escribirse, lo dice', () => {
         ok: true, data: {
           esquema: 6, revision: 1, tablas: {
             PACIENTES: [['p1', 'HUMANO', 'Ana', '', 'ACTIVE', '', '', '', '']],
-            EXAMENES_RESULTADOS: [enc.map((c) => String(fila[c] ?? ''))],
+            EXAMENES_RESULTADOS: [enc.map((c) => (c in fila ? fila[c] : ''))],
           }
         }
       },
@@ -766,6 +766,7 @@ describe('ninguna escritura se queda callada', () => {
   const argumentos: Record<string, unknown[]> = {
     saveHealthProfile: ['p1', { id: 'h1', memberId: 'p1', allergies: ['polen'] }],
     saveExamResults: ['e1', [{ id: 'r1', examId: 'e1', parameterName: 'Hb', value: '1' }], 'p1'],
+    darDeBajaExamResult: ['r1', 'p1'],
     createFamily: ['Familia'],
     createInvitation: ['x@y.com', 'p1', 'VIEWER'],
     acceptInvitation: ['f1', 'i1'],
@@ -1033,5 +1034,50 @@ describe('Bloque O · mascota de punta a punta en las pestañas existentes', () 
     }]);
     const d = await repo.loadAll(CTX);
     expect(d.pets[0]).toMatchObject({ nombre: 'Toby', notas: 'Come dos veces', ficha: {} });
+  });
+});
+
+describe('Fase C · baja lógica de resultado individual', () => {
+  it('envía borrado_en y paciente_id sobre EXAMENES_RESULTADOS y desaparece al releer', async () => {
+    const { repo, espia } = banco([{ ok: true, data: { aplicadas: 1, revision: 2 } }]);
+    await repo.darDeBajaExamResult(CTX, 'res-99', 'p1');
+    const mut = envio(espia).payload?.mutaciones?.[0];
+    expect(mut).toMatchObject({
+      tabla: 'EXAMENES_RESULTADOS',
+      pacienteId: 'p1',
+      fila: expect.objectContaining({
+        id: 'res-99',
+        paciente_id: 'p1',
+      }),
+    });
+    expect(String(mut?.fila.borrado_en ?? '')).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+
+    const encabezados = encabezadosDe('EXAMENES_RESULTADOS') ?? [];
+    const col = (name: string) => encabezados.indexOf(name);
+    const filaAlta = new Array(encabezados.length).fill('');
+    filaAlta[col('id')] = 'res-99';
+    filaAlta[col('paciente_id')] = 'p1';
+    filaAlta[col('examen_id')] = 'ex-1';
+    filaAlta[col('parametro')] = 'Glucosa';
+    filaAlta[col('valor')] = 95;
+    const filaBaja = new Array(encabezados.length).fill('');
+    filaBaja[col('id')] = 'res-99';
+    filaBaja[col('paciente_id')] = 'p1';
+    filaBaja[col('borrado_en')] = '2026-10-01T12:00:00.000Z';
+
+    const { repo: lector } = banco([{
+      ok: true,
+      data: {
+        esquema: 6,
+        revision: 3,
+        tablas: {
+          PACIENTES: [['p1', 'HUMANO', 'Carolina Ficticia', '', 'ACTIVE', '', '', '', '']],
+          EXAMENES: [['ex-1', 'p1', 'Control', '2026-10-01', 'Lab', 'COMPLETED', '', '', '2026-10-01', '']],
+          EXAMENES_RESULTADOS: [filaAlta, filaBaja],
+        },
+      },
+    }]);
+    const datos = await lector.loadAll(CTX);
+    expect(datos.examResults['ex-1'] ?? []).toEqual([]);
   });
 });

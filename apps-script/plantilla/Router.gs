@@ -30,6 +30,8 @@
 
 /** Cuánto espera el cerrojo de un lote antes de rendirse. */
 var ESPERA_LOTE_MS = 15000;
+/** Token crudo de la petición en curso, para `validarSesion` y `cerrarSesion`. */
+var TOKEN_EN_CURSO_ = null;
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Entrada
@@ -40,10 +42,12 @@ function doPost(e) {
   if (!solicitud) return responder({ ok: false, error: 'ERROR_PAYLOAD' });
 
   limpiarCacheHojaEnCurso_();
+  TOKEN_EN_CURSO_ = typeof solicitud.idToken === 'string' ? solicitud.idToken : null;
   try {
     var respuesta = despacharPeticion(solicitud, dependencias_());
     return responder(respuesta);
   } finally {
+    TOKEN_EN_CURSO_ = null;
     limpiarCacheHojaEnCurso_();
   }
 }
@@ -219,6 +223,13 @@ var MANEJADORES = {
     registrarAcceso(acceso.email);
     return abrirSesion(payload, acceso, identidad);
   },
+  validarSesion: function (payload, acceso, identidad) {
+    registrarAcceso(acceso.email);
+    return validarSesion(payload, acceso, identidad, TOKEN_EN_CURSO_);
+  },
+  cerrarSesion: function (payload, acceso, identidad) {
+    return cerrarSesion(payload, acceso, identidad, TOKEN_EN_CURSO_);
+  },
   cambiarRol: function (payload, acceso) {
     return mutarAcceso('CAMBIAR_ROL', payload, acceso);
   },
@@ -359,13 +370,23 @@ function anexarFilas_(tabla, objetos) {
       var valor = objetos[i][columna];
       if (columna === 'creado_en' || columna === 'actualizado_en') valor = valor || ahora;
       if (columna === 'borrado_en' && valor === undefined) valor = '';
-      fila.push(valor === undefined || valor === null ? '' : valor);
+      var crudo = valor === undefined || valor === null ? '' : valor;
+      fila.push(crudo);
     }
-    matriz.push(sanitizarFilaHoja(fila));
+    matriz.push(sanitizarFilaHoja(fila, tabla, encabezados));
   }
 
   if (matriz.length === 0) return 0;
-  pestana.getRange(pestana.getLastRow() + 1, 1, matriz.length, encabezados.length).setValues(matriz);
+  var filaInicial = pestana.getLastRow() + 1;
+  // Limpiar antes de escribir cualquier formato de fecha heredado en `valor`
+  // manteniendo `General` (no `@`) para preservar números reales y el escape `'`.
+  if (tabla === 'EXAMENES_RESULTADOS') {
+    var colValor = encabezados.indexOf('valor');
+    if (colValor !== -1) {
+      pestana.getRange(filaInicial, colValor + 1, matriz.length, 1).setNumberFormat('General');
+    }
+  }
+  pestana.getRange(filaInicial, 1, matriz.length, encabezados.length).setValues(matriz);
   return matriz.length;
 }
 

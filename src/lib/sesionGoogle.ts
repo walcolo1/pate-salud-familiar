@@ -119,6 +119,11 @@ export interface PuertoTicket {
   guardar(ticket: string): void;
   borrar(): void;
   /**
+   * Notifica al servidor la revocación inmediata del ticket al cerrar sesión
+   * (sin bloquear el vaciado local si no hay red).
+   */
+  revocar?(ticket: string): void;
+  /**
    * Cambia una credencial (un `id_token` recién llegado, o un ticket a punto
    * de caducar) por un ticket nuevo.
    *
@@ -228,12 +233,17 @@ export class SesionGoogle {
    * saliente en `pate:sesion:v2` e invalidando cualquier canje previo en vuelo.
    */
   sincronizarContexto(): void {
+    const habiaCanjeEnVuelo = this.canje !== null;
     this.generacion += 1;
+    this.canje = null;
     this.ticket = null;
     this.ticketExpira = null;
     this.canjeDescartadoPara = null;
     this.reintentarCanjeDesde = 0;
     this.cargarTicket();
+    if (!this.conTicket && habiaCanjeEnVuelo && this.tokenVigente && this.token) {
+      void this.canjear(this.token);
+    }
   }
 
   /** ¿Hay un `id_token` utilizable? */
@@ -253,7 +263,7 @@ export class SesionGoogle {
     if (this.entorno.ahora() < this.reintentarCanjeDesde) return Promise.resolve();
 
     const generacion = this.generacion;
-    this.canje = (async () => {
+    const promesa = (async () => {
       try {
         const nuevo = await puerto.canjear(credencial);
         if (generacion !== this.generacion) return;
@@ -264,9 +274,12 @@ export class SesionGoogle {
         this.entorno.registrarFallo(error);
       }
     })().finally(() => {
-      this.canje = null;
+      if (this.canje === promesa) {
+        this.canje = null;
+      }
     });
-    return this.canje;
+    this.canje = promesa;
+    return promesa;
   }
 
   /**
@@ -369,13 +382,22 @@ export class SesionGoogle {
 
   /** Cierre de sesión. No es una caducidad, así que no se avisa de nada. */
   olvidar(): void {
+    const ticketARevocar = this.ticket;
     this.token = null;
     this.expira = null;
     this.renovando = null;
+    this.canje = null;
     this.yaPedido = false;
     this.generacion += 1;
     this.canjeDescartadoPara = null;
     this.reintentarCanjeDesde = 0;
+    if (ticketARevocar && this.entorno.ticket?.revocar) {
+      try {
+        this.entorno.ticket.revocar(ticketARevocar);
+      } catch {
+        // Un error al avisar al servidor no puede impedir limpiar este navegador.
+      }
+    }
     this.descartarTicket();
   }
 
