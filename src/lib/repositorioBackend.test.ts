@@ -1081,3 +1081,79 @@ describe('Fase C · baja lógica de resultado individual', () => {
     expect(datos.examResults['ex-1'] ?? []).toEqual([]);
   });
 });
+
+describe('Fase 1 (Rediseño) · lastUpdated, scheduledAt y responsable_email', () => {
+  const fila = (tabla: string, valores: Record<string, unknown>) =>
+    (encabezadosDe(tabla) ?? []).map((c) => (c in valores ? valores[c] : ''));
+
+  it('hidrata healthProfile.lastUpdated desde actualizado_en, reconstruye scheduledAt y conserva responsable_email', async () => {
+    const { repo: escritor, espia } = banco([
+      { ok: true, data: { aplicadas: 1, revision: 1 } },
+      { ok: true, data: { aplicadas: 1, revision: 1 } },
+    ]);
+    await escritor.saveAppointment(CTX, {
+      id: 'cita-r1',
+      memberId: 'p1',
+      doctorName: 'Dra. Lucía Ficticia',
+      specialty: 'Cardiología',
+      scheduledAt: '2026-11-18T14:30',
+      date: '2026-11-18',
+      time: '14:30',
+      reason: 'Control semestral',
+      status: 'SCHEDULED',
+      documentIds: [],
+      responsibleEmail: 'cuidador.ficticio@example.invalid',
+    });
+    await escritor.saveCheckup(CTX, {
+      id: 'ctrl-r1',
+      memberId: 'p1',
+      checkupType: 'Control oftalmología',
+      scheduledDate: '2027-02-10',
+      status: 'SCHEDULED',
+      responsibleEmail: 'cuidador.ficticio@example.invalid',
+    });
+
+    const mutCita = envio(espia, 0).payload?.mutaciones?.[0];
+    const mutCtrl = envio(espia, 1).payload?.mutaciones?.[0];
+    expect(mutCita?.fila.responsable_email).toBe('cuidador.ficticio@example.invalid');
+    expect(mutCtrl?.fila.responsable_email).toBe('cuidador.ficticio@example.invalid');
+
+    const { repo: lector } = banco([{
+      ok: true,
+      data: {
+        esquema: 7,
+        revision: 4,
+        tablas: {
+          PACIENTES: [fila('PACIENTES', { id: 'p1', tipo: 'HUMANO', nombre: 'Carolina Ficticia', activo: 'SI' })],
+          PERFIL_HUMANO: [
+            fila('PERFIL_HUMANO', {
+              id: 'hp-1',
+              paciente_id: 'p1',
+              alergias: 'Penicilina',
+              actualizado_en: '2026-10-05T15:00:00.000Z',
+            }),
+          ],
+          CITAS: [
+            fila('CITAS', {
+              ...mutCita!.fila,
+              evento_calendario_id: 'ev-cal-01',
+            }),
+          ],
+          CONTROLES: [fila('CONTROLES', mutCtrl!.fila)],
+        },
+      },
+    }]);
+
+    const leido = await lector.loadAll(CTX);
+    expect(leido.healthProfiles.p1?.lastUpdated).toBe('2026-10-05T15:00:00.000Z');
+    expect(leido.appointments[0]).toMatchObject({
+      scheduledAt: '2026-11-18T14:30',
+      doctor: 'Dra. Lucía Ficticia',
+      calendarSyncStatus: 'SYNCED',
+      responsibleEmail: 'cuidador.ficticio@example.invalid',
+    });
+    expect(leido.checkups[0]).toMatchObject({
+      responsibleEmail: 'cuidador.ficticio@example.invalid',
+    });
+  });
+});

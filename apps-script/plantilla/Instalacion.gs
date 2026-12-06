@@ -435,6 +435,8 @@ var DIAS_ENTRE_RESPALDOS = 7;
 var MARGEN_CUOTA_CORREO_DIARIO = 10;
 /** Clave en `PropertiesService` con la fecha `AAAA-MM-DD` del último respaldo exitoso. */
 var CLAVE_ULTIMO_RESPALDO = 'ULTIMO_RESPALDO_FECHA';
+/** Clave en `PropertiesService` con el registro diario idempotente de avisos D-1. */
+var CLAVE_RECORDATORIOS_D1 = 'RECORDATORIOS_ENVIADOS_D1';
 /** Desfase horario de `America/Bogota` (UTC-5) en minutos, igual que `appsscript.json`. */
 var OFFSET_BOGOTA_MINUTOS = -300;
 /** Columnas sensibles de sesión/invitación que jamás se exportan en un respaldo JSON. */
@@ -600,6 +602,351 @@ function respaldosExcedentesABorrar(archivos, conservar = MAX_RESPALDOS_AUTOMATI
     if (automaticos.length <= limite)
         return [];
     return automaticos.slice(limite).map((a) => String(a.id));
+}
+/** Fecha `AAAA-MM-DD` correspondiente a mañana en `America/Bogota` (UTC-5). */
+function fechaMananaBogota(ahoraMs, offsetMinutos = OFFSET_BOGOTA_MINUTOS) {
+    return fechaIsoDia(ahoraMs + 86400000, offsetMinutos);
+}
+/**
+ * Fase 5 · Planifica los correos consolidados `D-1` (solo para citas `SCHEDULED` y
+ * controles humanos por agendar con fecha exacta igual a `fechaObjetivo`).
+ *
+ * Garantías:
+ *   - Cero spam: nunca incluye medicamentos y no genera envíos si mañana no hay agenda.
+ *   - Privacidad (Ley 1581): solo fecha, hora, especialidad/control, primer nombre y
+ *     sede/consultorio; jamás diagnósticos ni notas clínicas libres.
+ *   - Autorización: notifica al titular + `responsable_email` solo si está `ACTIVO` en `ACCESO`,
+ *     con deduplicación de correos normalizados e idempotencia por clave `tipo:id|destinatario`.
+ */
+function planificarRecordatoriosDiaAntes(entrada) {
+    const fechaObjetivo = String(entrada.fechaObjetivo || '').trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(fechaObjetivo)) {
+        return { fechaObjetivo, envios: [], omitidosPorDuplicado: 0 };
+    }
+    const offsetMin = typeof entrada.offsetMinutos === 'number' && Number.isFinite(entrada.offsetMinutos)
+        ? entrada.offsetMinutos
+        : OFFSET_BOGOTA_MINUTOS;
+    const mapaColumnasD1 = (nombrePestana, filas, columnaClave) => {
+        const porDefecto = encabezadosDe(nombrePestana) || [];
+        const primera = Array.isArray(filas[0]) ? filas[0] : [];
+        const primeraNorm = primera.map((c) => String(c !== null && c !== void 0 ? c : '').trim().toLowerCase());
+        const tieneEncabezado = primeraNorm.length > 0 && primeraNorm.indexOf(columnaClave.toLowerCase()) !== -1;
+        const cols = tieneEncabezado ? primeraNorm : porDefecto;
+        const idx = {};
+        for (let i = 0; i < cols.length; i++) {
+            if (cols[i])
+                idx[cols[i]] = i;
+        }
+        return { inicio: tieneEncabezado ? 1 : 0, idx };
+    };
+    const celdaTextoD1 = (fila, idx, col) => {
+        const pos = idx[col];
+        if (pos === undefined || pos < 0 || pos >= fila.length)
+            return '';
+        const v = fila[pos];
+        return v === null || v === undefined ? '' : String(v).trim();
+    };
+    const tieneBajaD1 = (fila, idx) => {
+        const pos = idx['borrado_en'];
+        if (pos === undefined || pos < 0 || pos >= fila.length)
+            return false;
+        const v = fila[pos];
+        if (v === null || v === undefined)
+            return false;
+        return String(v).trim().length > 0;
+    };
+    const normalizarFechaD1 = (val) => {
+        if (val instanceof Date && !Number.isNaN(val.getTime())) {
+            return fechaIsoDia(val.getTime(), offsetMin);
+        }
+        const s = String(val !== null && val !== void 0 ? val : '').trim();
+        const m = /^(\d{4}-\d{2}-\d{2})/.exec(s);
+        return m ? m[1] : '';
+    };
+    const normalizarHoraD1 = (val) => {
+        if (val instanceof Date && !Number.isNaN(val.getTime())) {
+            const desp = new Date(val.getTime() + offsetMin * 60000);
+            const hh = String(desp.getUTCHours()).padStart(2, '0');
+            const mm = String(desp.getUTCMinutes()).padStart(2, '0');
+            return `${hh}:${mm}`;
+        }
+        const s = String(val !== null && val !== void 0 ? val : '').trim();
+        const m = /^(\d{1,2}):(\d{2})/.exec(s);
+        if (!m)
+            return '';
+        return `${m[1].padStart(2, '0')}:${m[2]}`;
+    };
+    const extraerLogisticaSeguraD1 = (notas) => {
+        if (!notas)
+            return '';
+        const partes = [];
+        const cons = notas.match(/\bConsultorio\s*:\s*([^·\n;|]+)/i);
+        if (cons && cons[1])
+            partes.push('Consultorio ' + cons[1].trim().slice(0, 40));
+        const dir = notas.match(/\bDirecci[oó]n\s*:\s*([^·\n;|]+)/i);
+        if (dir && dir[1])
+            partes.push(dir[1].trim().slice(0, 70));
+        const ant = notas.match(/\bLlegar\s+\d{1,3}\s*(?:min(?:utos)?)\s+antes\b/i);
+        if (ant && ant[0])
+            partes.push(ant[0].trim());
+        return partes.join(' · ');
+    };
+    // 1. Acceso activo (única fuente para validar `responsable_email`)
+    const accesoMeta = mapaColumnasD1('ACCESO', entrada.filasAcceso || [], 'email');
+    const correosActivos = {};
+    for (let i = accesoMeta.inicio; i < (entrada.filasAcceso || []).length; i++) {
+        const f = entrada.filasAcceso[i];
+        if (!Array.isArray(f))
+            continue;
+        const correo = normalizarEmail(celdaTextoD1(f, accesoMeta.idx, 'email'));
+        if (!correo)
+            continue;
+        const est = celdaTextoD1(f, accesoMeta.idx, 'estado').toUpperCase();
+        correosActivos[correo] = est === 'ACTIVO';
+    }
+    // 2. Pacientes humanos activos (última fila gana; solo primer nombre)
+    const pacMeta = mapaColumnasD1('PACIENTES', entrada.filasPacientes || [], 'id');
+    const pacientesPorId = {};
+    for (let i = pacMeta.inicio; i < (entrada.filasPacientes || []).length; i++) {
+        const f = entrada.filasPacientes[i];
+        if (!Array.isArray(f))
+            continue;
+        const id = celdaTextoD1(f, pacMeta.idx, 'id');
+        if (!id)
+            continue;
+        if (tieneBajaD1(f, pacMeta.idx)) {
+            delete pacientesPorId[id];
+            continue;
+        }
+        const posActivo = pacMeta.idx['activo'];
+        const rawActivo = posActivo !== undefined ? f[posActivo] : true;
+        const activo = rawActivo !== false && String(rawActivo !== null && rawActivo !== void 0 ? rawActivo : 'TRUE').trim().toUpperCase() !== 'FALSE';
+        const nombreBruto = celdaTextoD1(f, pacMeta.idx, 'nombre').replace(/\s+/g, ' ');
+        const primerNombre = nombreBruto ? nombreBruto.split(' ')[0].slice(0, 40) : 'Familiar';
+        pacientesPorId[id] = {
+            tipo: celdaTextoD1(f, pacMeta.idx, 'tipo').toUpperCase() || 'HUMANO',
+            primerNombre,
+            activo,
+        };
+    }
+    // 3. Citas (`CITAS`, última fila gana)
+    const citasMeta = mapaColumnasD1('CITAS', entrada.filasCitas || [], 'id');
+    const citasPorId = {};
+    for (let i = citasMeta.inicio; i < (entrada.filasCitas || []).length; i++) {
+        const f = entrada.filasCitas[i];
+        if (!Array.isArray(f))
+            continue;
+        const id = celdaTextoD1(f, citasMeta.idx, 'id');
+        if (!id)
+            continue;
+        if (tieneBajaD1(f, citasMeta.idx)) {
+            delete citasPorId[id];
+            continue;
+        }
+        const posFecha = citasMeta.idx['fecha'];
+        const posHora = citasMeta.idx['hora'];
+        citasPorId[id] = {
+            pacienteId: celdaTextoD1(f, citasMeta.idx, 'paciente_id'),
+            fecha: normalizarFechaD1(posFecha !== undefined ? f[posFecha] : ''),
+            hora: normalizarHoraD1(posHora !== undefined ? f[posHora] : ''),
+            estado: celdaTextoD1(f, citasMeta.idx, 'estado').toUpperCase(),
+            especialidad: celdaTextoD1(f, citasMeta.idx, 'especialidad'),
+            institucion: celdaTextoD1(f, citasMeta.idx, 'institucion'),
+            notas: celdaTextoD1(f, citasMeta.idx, 'notas'),
+            responsableEmail: celdaTextoD1(f, citasMeta.idx, 'responsable_email'),
+        };
+    }
+    // 4. Controles humanos pendientes (`CONTROLES`, última fila gana)
+    const ctrlMeta = mapaColumnasD1('CONTROLES', entrada.filasControles || [], 'id');
+    const controlesPorId = {};
+    for (let i = ctrlMeta.inicio; i < (entrada.filasControles || []).length; i++) {
+        const f = entrada.filasControles[i];
+        if (!Array.isArray(f))
+            continue;
+        const id = celdaTextoD1(f, ctrlMeta.idx, 'id');
+        if (!id)
+            continue;
+        if (tieneBajaD1(f, ctrlMeta.idx)) {
+            delete controlesPorId[id];
+            continue;
+        }
+        const posFecha = ctrlMeta.idx['fecha_programada'];
+        controlesPorId[id] = {
+            pacienteId: celdaTextoD1(f, ctrlMeta.idx, 'paciente_id'),
+            fecha: normalizarFechaD1(posFecha !== undefined ? f[posFecha] : ''),
+            estado: celdaTextoD1(f, ctrlMeta.idx, 'estado').toUpperCase(),
+            tipo: celdaTextoD1(f, ctrlMeta.idx, 'tipo'),
+            responsableEmail: celdaTextoD1(f, ctrlMeta.idx, 'responsable_email'),
+        };
+    }
+    const yaEnviadasMap = {};
+    for (let i = 0; i < (entrada.yaEnviados || []).length; i++) {
+        const k = String(entrada.yaEnviados[i] || '').trim();
+        if (k)
+            yaEnviadasMap[k] = true;
+    }
+    const titularNorm = normalizarEmail(entrada.emailTitular);
+    const destinatariosDe = (responsableRaw) => {
+        const mapa = {};
+        const lista = [];
+        if (titularNorm && titularNorm.indexOf('@') !== -1) {
+            mapa[titularNorm] = true;
+            lista.push(titularNorm);
+        }
+        const respNorm = normalizarEmail(responsableRaw);
+        if (respNorm && respNorm.indexOf('@') !== -1 && correosActivos[respNorm] === true && !mapa[respNorm]) {
+            mapa[respNorm] = true;
+            lista.push(respNorm);
+        }
+        return lista;
+    };
+    const porDestinatario = {};
+    let omitidosPorDuplicado = 0;
+    const citaIds = Object.keys(citasPorId);
+    for (let i = 0; i < citaIds.length; i++) {
+        const id = citaIds[i];
+        const c = citasPorId[id];
+        if (c.estado !== 'SCHEDULED' || c.fecha !== fechaObjetivo)
+            continue;
+        const pac = pacientesPorId[c.pacienteId];
+        if (!pac || !pac.activo || pac.tipo === 'MASCOTA')
+            continue;
+        const logistica = extraerLogisticaSeguraD1(c.notas);
+        const lugarPartes = [c.institucion.slice(0, 90), logistica].filter(Boolean);
+        const item = {
+            tipo: 'CITA',
+            id,
+            pacienteNombre: pac.primerNombre,
+            etiqueta: (c.especialidad || 'Consulta médica').slice(0, 80),
+            hora: c.hora,
+            lugar: lugarPartes.join(' · '),
+        };
+        const dests = destinatariosDe(c.responsableEmail);
+        for (let d = 0; d < dests.length; d++) {
+            const dest = dests[d];
+            const clave = `CITA:${id}|${dest}`;
+            if (yaEnviadasMap[clave]) {
+                omitidosPorDuplicado++;
+                continue;
+            }
+            if (!porDestinatario[dest])
+                porDestinatario[dest] = [];
+            porDestinatario[dest].push({ clave, item });
+        }
+    }
+    const ctrlIds = Object.keys(controlesPorId);
+    for (let i = 0; i < ctrlIds.length; i++) {
+        const id = ctrlIds[i];
+        const k = controlesPorId[id];
+        if (k.fecha !== fechaObjetivo)
+            continue;
+        if (k.estado === 'COMPLETED' || k.estado === 'CANCELLED')
+            continue;
+        if (k.tipo.toUpperCase().indexOf('VET_') === 0)
+            continue;
+        const pac = pacientesPorId[k.pacienteId];
+        if (!pac || !pac.activo || pac.tipo === 'MASCOTA')
+            continue;
+        const item = {
+            tipo: 'CONTROL',
+            id,
+            pacienteNombre: pac.primerNombre,
+            etiqueta: (k.tipo || 'Control pendiente por agendar').slice(0, 80),
+            hora: '',
+            lugar: '',
+        };
+        const dests = destinatariosDe(k.responsableEmail);
+        for (let d = 0; d < dests.length; d++) {
+            const dest = dests[d];
+            const clave = `CONTROL:${id}|${dest}`;
+            if (yaEnviadasMap[clave]) {
+                omitidosPorDuplicado++;
+                continue;
+            }
+            if (!porDestinatario[dest])
+                porDestinatario[dest] = [];
+            porDestinatario[dest].push({ clave, item });
+        }
+    }
+    const destinatarios = Object.keys(porDestinatario).sort();
+    const envios = [];
+    const enlaceApp = esOrigenPwaValido(entrada.urlPwa) ? String(entrada.urlPwa).trim().replace(/\/+$/, '') : '';
+    for (let i = 0; i < destinatarios.length; i++) {
+        const destinatario = destinatarios[i];
+        const entradas = porDestinatario[destinatario].slice().sort((a, b) => {
+            if (a.item.tipo !== b.item.tipo)
+                return a.item.tipo === 'CITA' ? -1 : 1;
+            if (a.item.hora !== b.item.hora)
+                return (a.item.hora || '99:99').localeCompare(b.item.hora || '99:99');
+            return a.item.etiqueta.localeCompare(b.item.etiqueta);
+        });
+        const claves = entradas.map((e) => e.clave);
+        const items = entradas.map((e) => e.item);
+        const lineasCuerpo = [
+            'Hola,',
+            '',
+            `Este es tu recordatorio consolidado para mañana (${fechaObjetivo}):`,
+            '',
+        ];
+        for (let j = 0; j < items.length; j++) {
+            const it = items[j];
+            if (it.tipo === 'CITA') {
+                const horaTxt = it.hora ? ` a las ${it.hora}` : '';
+                const lugarTxt = it.lugar ? ` · Lugar: ${it.lugar}` : '';
+                lineasCuerpo.push(`• Cita${horaTxt} — ${it.etiqueta} (Paciente: ${it.pacienteNombre})${lugarTxt}`);
+            }
+            else {
+                lineasCuerpo.push(`• Control por agendar — ${it.etiqueta} (Paciente: ${it.pacienteNombre})`);
+            }
+        }
+        lineasCuerpo.push('');
+        lineasCuerpo.push('Por privacidad, este aviso no incluye diagnósticos ni notas clínicas. Revisa los detalles en Paté · Salud Familiar.');
+        if (enlaceApp) {
+            lineasCuerpo.push(`Abrir expediente: ${enlaceApp}`);
+        }
+        envios.push({
+            destinatario,
+            asunto: `Paté · Recordatorio de agenda para mañana (${fechaObjetivo})`,
+            cuerpo: lineasCuerpo.join('\n'),
+            claves,
+            items,
+        });
+    }
+    return { fechaObjetivo, envios, omitidosPorDuplicado };
+}
+/** Lee las claves ya notificadas para `fechaObjetivo` desde `PropertiesService`. */
+function parsearRegistroEnviadosD1(crudo, fechaObjetivo) {
+    if (!crudo || !/^\d{4}-\d{2}-\d{2}$/.test(String(fechaObjetivo || '').trim()))
+        return [];
+    try {
+        const obj = JSON.parse(String(crudo));
+        if (!obj || typeof obj !== 'object')
+            return [];
+        const lista = obj[fechaObjetivo];
+        if (!Array.isArray(lista))
+            return [];
+        return lista.map((v) => String(v || '').trim()).filter(Boolean);
+    }
+    catch {
+        return [];
+    }
+}
+/** Combina claves notificadas para `fechaObjetivo`, depurando automáticamente fechas anteriores. */
+function actualizarRegistroEnviadosD1(previos, fechaObjetivo, nuevasClaves) {
+    const mapa = {};
+    const unicas = [];
+    const agregar = (lista) => {
+        for (let i = 0; i < (lista || []).length; i++) {
+            const k = String(lista[i] || '').trim();
+            if (!k || mapa[k])
+                continue;
+            mapa[k] = true;
+            unicas.push(k);
+        }
+    };
+    agregar(previos);
+    agregar(nuevasClaves);
+    return JSON.stringify({ [fechaObjetivo]: unicas });
 }
 /**
  * Comprueba si `MailApp.getRemainingDailyQuota()` permite enviar un aviso

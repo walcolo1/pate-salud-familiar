@@ -1020,13 +1020,33 @@ function prepararEventoCalendarioCita(payload) {
     const nombrePaciente = limpiarTexto(p.nombrePaciente, 80) || 'Familiar';
     const profesional = limpiarTexto(p.profesional, 100);
     const lugar = limpiarTexto(p.institucion, 160);
+    const consultorio = limpiarTexto(p.consultorio, 80);
+    const direccion = limpiarTexto(p.direccion, 160);
+    const cups = limpiarTexto(p.cups, 32);
     const motivo = limpiarTexto(p.motivo, 240);
     const notas = limpiarTexto(p.notas, 400);
     const eventoIdExistente = limpiarTexto(p.eventoIdExistente, 128) || null;
+    const lugarMin = lugar.toLowerCase();
+    const partesLugar = [];
+    if (lugar)
+        partesLugar.push(lugar);
+    if (direccion && !lugarMin.includes(direccion.toLowerCase())) {
+        partesLugar.push(direccion);
+    }
+    if (consultorio && !lugarMin.includes(consultorio.toLowerCase())) {
+        const etiquetaCons = /^(?:consultorio|sala|m[oó]dulo|torre|oficina)\b/i.test(consultorio)
+            ? consultorio
+            : 'Consultorio ' + consultorio;
+        partesLugar.push(etiquetaCons);
+    }
+    const ubicacion = partesLugar.join(' · ');
     const lineas = [
         'Paciente: ' + nombrePaciente,
         profesional ? 'Profesional: ' + profesional : '',
         'Especialidad: ' + especialidad,
+        consultorio ? 'Consultorio: ' + consultorio : '',
+        direccion ? 'Dirección: ' + direccion : '',
+        cups ? 'CUPS: ' + cups : '',
         motivo ? 'Motivo: ' + motivo : '',
         notas ? 'Indicaciones: ' + notas : '',
         'Registrado desde Paté · Salud Familiar',
@@ -1040,12 +1060,12 @@ function prepararEventoCalendarioCita(payload) {
             useDefault: false,
             overrides: [
                 { method: 'popup', minutes: 1440 },
-                { method: 'popup', minutes: 180 },
+                { method: 'popup', minutes: 120 },
             ],
         },
     };
-    if (lugar)
-        cuerpo.location = lugar;
+    if (ubicacion)
+        cuerpo.location = ubicacion;
     return {
         ok: true,
         evento: {

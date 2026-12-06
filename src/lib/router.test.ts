@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { createHmac } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { VERSION_ESQUEMA } from './esquemaHoja';
 import {
   ACCIONES,
   COLUMNAS_TEXTO_LITERAL_HOJA,
@@ -1031,7 +1032,7 @@ describe('Fase 1 · `leerExpediente` + `miAcceso` filtrado por `alcanza()`', () 
 
     const respuesta = armarExpedienteLeido(accesoConMascota, 14, (tabla) => datosHoja[tabla] ?? []);
 
-    expect(respuesta.esquema).toBe(6);
+    expect(respuesta.esquema).toBe(VERSION_ESQUEMA);
     expect(respuesta.revision).toBe(14);
     expect(respuesta.familia).toEqual({
       familiaId: 'fam-ejemplo-01',
@@ -1275,5 +1276,38 @@ describe('Fase 2 · validación binaria, magic bytes, anti-IDOR y calendario', (
       timeZone: 'America/Bogota',
     });
     expect(r.evento.cuerpo.summary).toBe('Cita médica · Cardiología · Ana Ejemplo');
+    expect(r.evento.cuerpo.reminders.overrides).toEqual([
+      { method: 'popup', minutes: 1440 },
+      { method: 'popup', minutes: 120 },
+    ]);
+  });
+
+  it('prepararEventoCalendarioCita estructura consultorio, direccion y cups sin duplicar', () => {
+    const r = prepararEventoCalendarioCita({
+      citaId: 'appt-02',
+      pacienteId: 'p_ana',
+      programadaEn: '2026-11-18T10:00',
+      especialidad: 'Oftalmología',
+      profesional: 'Dr. Carlos Ejemplo',
+      institucion: 'Centro Médico Norte',
+      consultorio: '305 Torre B',
+      direccion: 'Calle 100 # 15-20',
+      cups: '890202',
+      motivo: 'Control anual',
+      notas: 'Llegar 20 min antes.',
+      nombrePaciente: 'Ana Ejemplo',
+    });
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.evento.cuerpo.location).toBe(
+      'Centro Médico Norte · Calle 100 # 15-20 · Consultorio 305 Torre B',
+    );
+    expect(r.evento.cuerpo.description).toContain('Consultorio: 305 Torre B');
+    expect(r.evento.cuerpo.description).toContain('Dirección: Calle 100 # 15-20');
+    expect(r.evento.cuerpo.description).toContain('CUPS: 890202');
+    expect(r.evento.cuerpo.reminders.overrides).toEqual([
+      { method: 'popup', minutes: 1440 },
+      { method: 'popup', minutes: 120 },
+    ]);
   });
 });

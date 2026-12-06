@@ -440,6 +440,9 @@ function tareaDiaria() {
     respaldoEstado: 'OMITIDO',
     respaldosDepurados: 0,
     cuotaCorreoDisponible: false,
+    recordatoriosEnviados: 0,
+    recordatoriosOmitidos: 0,
+    recordatoriosSinCuota: 0,
     errores: [],
   };
 
@@ -468,6 +471,17 @@ function tareaDiaria() {
     resumen.cuotaCorreoDisponible = puedeEnviarCorreoRutinario(cuota, MARGEN_CUOTA_CORREO_DIARIO);
   } catch (errCuota) {
     resumen.errores.push('CUOTA_CORREO');
+  }
+
+  // Subtarea 4 · Recordatorios consolidados D-1 cero spam (citas SCHEDULED y controles humanos).
+  try {
+    var rD1 = ejecutarRecordatoriosDiaAntes_(ahoraMs);
+    resumen.recordatoriosEnviados = rD1.enviados;
+    resumen.recordatoriosOmitidos = rD1.omitidos;
+    resumen.recordatoriosSinCuota = rD1.sinCuota;
+  } catch (errD1) {
+    resumen.errores.push('RECORDATORIOS_D1');
+    console.warn('tareaDiaria: fallo en recordatorios D-1');
   }
 
   try {
@@ -608,6 +622,88 @@ function ejecutarRespaldoSemanal_(ahoraMs) {
   }
 
   return { estado: yaExisteArchivo ? 'YA_EXISTIA_ARCHIVO' : 'CREADO', depurados: depurados };
+}
+
+/**
+ * Envía a lo sumo un correo consolidado por destinatario autorizado (`titular` +
+ * `responsable_email` activo en `ACCESO`) cuando mañana hay citas `SCHEDULED` o
+ * controles humanos pendientes, respetando idempotencia y cuota diaria `MailApp`.
+ */
+function ejecutarRecordatoriosDiaAntes_(ahoraMs) {
+  var propiedades = PropertiesService.getScriptProperties();
+  var fechaObjetivo = fechaMananaBogota(ahoraMs, OFFSET_BOGOTA_MINUTOS);
+  var hoja = abrirHoja_();
+
+  var leerTabla = function (nombre) {
+    var p = hoja.getSheetByName(nombre);
+    if (!p || p.getLastRow() === 0 || p.getLastColumn() === 0) return [];
+    return p.getRange(1, 1, p.getLastRow(), p.getLastColumn()).getValues();
+  };
+
+  var filasConfig = leerTabla('CONFIG');
+  var emailTitular = '';
+  if (filasConfig.length >= 2 && Array.isArray(filasConfig[1])) {
+    var idxTitular = 2;
+    if (Array.isArray(filasConfig[0])) {
+      for (var c = 0; c < filasConfig[0].length; c++) {
+        if (String(filasConfig[0][c] || '').trim().toLowerCase() === 'email_titular') {
+          idxTitular = c;
+          break;
+        }
+      }
+    }
+    emailTitular = String(filasConfig[1][idxTitular] || '').trim();
+  }
+
+  var yaEnviados = parsearRegistroEnviadosD1(
+    propiedades.getProperty(CLAVE_RECORDATORIOS_D1),
+    fechaObjetivo,
+  );
+
+  var plan = planificarRecordatoriosDiaAntes({
+    fechaObjetivo: fechaObjetivo,
+    filasPacientes: leerTabla('PACIENTES'),
+    filasCitas: leerTabla('CITAS'),
+    filasControles: leerTabla('CONTROLES'),
+    filasAcceso: leerTabla('ACCESO'),
+    emailTitular: emailTitular,
+    yaEnviados: yaEnviados,
+    offsetMinutos: OFFSET_BOGOTA_MINUTOS,
+    urlPwa: urlPwaEfectiva(propiedades.getProperty('URL_PWA')),
+  });
+
+  if (plan.envios.length === 0) {
+    return { enviados: 0, omitidos: plan.omitidosPorDuplicado, sinCuota: 0 };
+  }
+
+  var acumuladas = yaEnviados.slice();
+  var enviados = 0;
+  var sinCuota = 0;
+
+  for (var i = 0; i < plan.envios.length; i++) {
+    var envio = plan.envios[i];
+    var cuota = MailApp.getRemainingDailyQuota();
+    if (!puedeEnviarCorreoRutinario(cuota, MARGEN_CUOTA_CORREO_DIARIO)) {
+      sinCuota += plan.envios.length - i;
+      break;
+    }
+
+    MailApp.sendEmail({
+      to: envio.destinatario,
+      subject: envio.asunto,
+      body: envio.cuerpo,
+      name: 'Paté · Salud Familiar',
+    });
+
+    propiedades.setProperty(
+      CLAVE_RECORDATORIOS_D1,
+      actualizarRegistroEnviadosD1(acumuladas, fechaObjetivo, envio.claves),
+    );
+    acumuladas = acumuladas.concat(envio.claves);
+    enviados++;
+  }
+
+  return { enviados: enviados, omitidos: plan.omitidosPorDuplicado, sinCuota: sinCuota };
 }
 
 /**

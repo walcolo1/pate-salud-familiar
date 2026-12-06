@@ -58,6 +58,8 @@ export default function HistoryPage() {
     switch (type) {
       case 'APPOINTMENT':
         return { icon: Calendar, color: 'bg-teal-50 text-teal-700 border-teal-100' };
+      case 'CLINICAL_VISIT':
+        return { icon: Activity, color: 'bg-teal-50 text-teal-800 border-teal-200' };
       case 'CHECKUP':
         return { icon: Activity, color: 'bg-orange-50 text-orange-600 border-orange-100' };
       case 'VACCINE':

@@ -14,7 +14,7 @@ export type ReminderType = 'APPOINTMENT' | 'VACCINE' | 'EXAM' | 'MEDICATION' | '
 
 export type Priority = 'HIGH' | 'MEDIUM' | 'LOW';
 
-export type HistoryEventType = 'APPOINTMENT' | 'CHECKUP' | 'VACCINE' | 'EXAM' | 'DOCUMENT' | 'REMINDER' | 'MEDICAL_ORDER' | 'MEDICATION' | 'OTHER';
+export type HistoryEventType = 'APPOINTMENT' | 'CHECKUP' | 'CLINICAL_VISIT' | 'VACCINE' | 'EXAM' | 'DOCUMENT' | 'REMINDER' | 'MEDICAL_ORDER' | 'MEDICATION' | 'OTHER';
 
 export interface UserAccount {
   id: string;
@@ -153,6 +153,7 @@ export interface MedicalAppointment {
   sourceMessageId?: string | null;
   sourceSubject?: string | null;
   medicalOrderId?: string | null;
+  responsibleEmail?: string | null;
 }
 
 export interface PeriodicCheckup {
@@ -165,6 +166,7 @@ export interface PeriodicCheckup {
   status: HealthEventStatus;
   nextCheckupDate?: string | null;
   doctorName?: string | null;
+  responsibleEmail?: string | null;
   ownerEmail?: string | null;
   ownerGoogleId?: string | null;
   sourceDeviceId?: string | null;
@@ -252,6 +254,7 @@ export interface MedicalHistoryEvent {
   description?: string | null;
   eventDate: string;
   relatedEntityId?: string | null;
+  professional?: string | null;
   createdAt: string;
   ownerEmail?: string | null;
   ownerGoogleId?: string | null;

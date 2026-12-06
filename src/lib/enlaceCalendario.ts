@@ -8,7 +8,8 @@
  *      funciona para cualquier rol (`TITULAR`, `CUIDADOR`, `MIEMBRO`, `LECTOR`)
  *      sobre su propio calendario personal sin pedir un solo permiso OAuth.
  *   2. **Sincronización no bloqueante en el calendario del titular** mediante
- *      `sincronizarCitaCalendario` en el Web App GAS (`TITULAR` y `CUIDADOR`).
+ *      `sincronizarCitaCalendario` en el Web App GAS (únicamente cuando el `TITULAR`
+ *      agenda o edita directamente la cita).
  */
 
 import type { MedicalAppointment } from '../domain/models';
@@ -134,6 +135,11 @@ export async function sincronizarCitaCalendarioBackend(
     };
   }
 
+  const notasTexto = cita.notes ?? '';
+  const consM = notasTexto.match(/\bConsultorio\s*:\s*([^·\n]+)/i);
+  const dirM = notasTexto.match(/\bDirecci[oó]n\s*:\s*([^·\n]+)/i);
+  const cupsM = notasTexto.match(/\bCUPS\s*:\s*([0-9A-Za-z\-]+)/i);
+
   const ejecutar = (credencial: string) =>
     pedir<ResultadoSincronizacionCalendario>(
       { url, idToken: credencial, fetch: sesion.fetch },
@@ -147,8 +153,11 @@ export async function sincronizarCitaCalendarioBackend(
         especialidad: cita.specialty ?? '',
         profesional: cita.doctorName ?? '',
         institucion: cita.location ?? '',
+        consultorio: consM ? consM[1].trim() : '',
+        direccion: dirM ? dirM[1].trim() : '',
+        cups: cupsM ? cupsM[1].trim() : '',
         motivo: cita.reason ?? '',
-        notas: cita.notes ?? '',
+        notas: notasTexto,
         nombrePaciente: nombreFamiliar,
         eventoIdExistente: cita.googleCalendarEventId ?? '',
       },

@@ -35,6 +35,9 @@ import { VERSION_ESQUEMA } from './esquemaHoja';
  */
 export const VERSIONES_CONTRATO_COMPATIBLES: readonly string[] = ['e7', VERSION_CONTRATO];
 
+/** Esquema mínimo aceptado con compatibilidad retroactiva aditiva (v6 tolera columnas nuevas v7 al final). */
+export const ESQUEMA_MINIMO_COMPATIBLE = 6;
+
 export interface EvaluacionCompatibilidad {
   compatible: boolean;
   requiereActualizacion: boolean;
@@ -45,11 +48,11 @@ export function evaluarCompatibilidadDespliegue(
   esquema: number,
 ): EvaluacionCompatibilidad {
   const limpia = String(version ?? '').trim();
-  if (!Number.isFinite(esquema) || esquema < VERSION_ESQUEMA) {
+  if (!Number.isFinite(esquema) || esquema < ESQUEMA_MINIMO_COMPATIBLE) {
     return { compatible: false, requiereActualizacion: false };
   }
   if (limpia === VERSION_CONTRATO) {
-    return { compatible: true, requiereActualizacion: false };
+    return { compatible: true, requiereActualizacion: esquema < VERSION_ESQUEMA };
   }
   if (VERSIONES_CONTRATO_COMPATIBLES.includes(limpia)) {
     return { compatible: true, requiereActualizacion: true };

@@ -43,6 +43,12 @@ import type { Mutacion } from '../lib/transporteBackend';
 import { descartaCola, type MotivoCierre } from '../lib/cierreSesion';
 import { decodeGoogleToken } from '../lib/googleAuth';
 import { clientIdConfigurado } from '../lib/importacionManual';
+import {
+  calcularFechaObjetivoControl,
+  serializarNotaControl,
+  serializarResumenAtencion,
+  type EntradaResumenAtencion,
+} from '../lib/citasUnificadas';
 import { getDataRepository, resetDataRepository } from '../lib/dataRepository';
 import type { DataUpdate, RepositoryContext } from '../lib/dataRepository';
 
@@ -328,9 +334,17 @@ interface AppContextProps {
   uploadMemberAvatar: (memberId: string, file: File, oldAvatarPath?: string | null) => Promise<{ url: string; path: string }>;
   deleteMemberAvatar: (avatarPath: string) => Promise<void>;
   saveHealthProfile: (memberId: string, profile: Partial<HealthProfile>) => void;
-  addAppointment: (appt: Omit<MedicalAppointment, 'id' | 'documentIds'>) => void;
+  addAppointment: (appt: Omit<MedicalAppointment, 'id' | 'documentIds'> & { documentIds?: string[] }) => string;
+  updateAppointment: (id: string, cambios: Partial<MedicalAppointment>) => void;
   updateAppointmentStatus: (id: string, status: HealthEventStatus) => void;
   addCheckup: (chk: Omit<PeriodicCheckup, 'id'>) => void;
+  updateCheckup: (id: string, cambios: Partial<PeriodicCheckup>) => void;
+  deleteCheckup: (id: string, memberId: string) => void;
+  createPendingCheckupFromOrder: (
+    orderId: string,
+    opciones?: { targetDate?: string; responsibleEmail?: string | null; notes?: string | null },
+  ) => string | null;
+  registrarResumenAtencion: (entrada: EntradaResumenAtencion) => void;
   addVaccine: (vac: Omit<VaccineRecord, 'id'>) => void;
   addExam: (
     exam: Omit<MedicalExam, 'id' | 'documentIds'>,
@@ -3179,17 +3193,30 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     });
   };
 
-  const addAppointment = (appt: Omit<MedicalAppointment, 'id' | 'documentIds'>) => {
+  const esTitularEnCurso = () =>
+    resolverCapacidadesUi({
+      origenDatos,
+      miAcceso: miAccesoRemoto,
+      rolUltimoGrupo: grupoActivo?.rolUltimo ?? null,
+      simulatedRole: origenDatos === 'DEMO' ? simulatedRole : null,
+    }).rolReal === 'TITULAR';
+
+  const addAppointment = (appt: Omit<MedicalAppointment, 'id' | 'documentIds'> & { documentIds?: string[] }): string => {
     const newId = `appt-${Date.now()}`;
     const nowIso = new Date().toISOString();
 
-    let date = '';
-    let time = '';
-    if (appt.scheduledAt && appt.scheduledAt.includes('T')) {
-      [date, time] = appt.scheduledAt.split('T');
-    } else if (appt.scheduledAt) {
+    let date = appt.date ?? '';
+    let time = appt.time ?? '';
+    if ((!date || !time) && appt.scheduledAt && appt.scheduledAt.includes('T')) {
+      const [d, t] = appt.scheduledAt.split('T');
+      if (!date) date = d;
+      if (!time) time = t;
+    } else if (!date && appt.scheduledAt) {
       date = appt.scheduledAt;
     }
+
+    // Regla #4 · Solo quien diligencia siendo TITULAR sincroniza automáticamente el Calendar del titular.
+    const sincronizaTitular = calendarSyncEnabled && esTitularEnCurso() && appt.status === 'SCHEDULED';
 
     const newAppt: MedicalAppointment = {
       ...appt,
@@ -3197,8 +3224,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       doctor: appt.doctorName,
       date,
       time,
-      documentIds: [],
-      calendarSyncStatus: calendarSyncEnabled ? 'PENDING_CALENDAR_SYNC' : 'LOCAL_ONLY',
+      documentIds: appt.documentIds ? [...appt.documentIds] : [],
+      calendarSyncStatus: sincronizaTitular ? 'PENDING_CALENDAR_SYNC' : 'LOCAL_ONLY',
       syncStatus: 'PENDING_SYNC',
       createdAt: nowIso,
       updatedAt: nowIso,
@@ -3227,14 +3254,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       eventType: 'APPOINTMENT',
       title: `Cita de ${appt.specialty} programada`,
       description: `Con ${appt.doctorName} en ${appt.location || 'Consultorio'}.`,
-      eventDate: appt.scheduledAt.split('T')[0],
+      eventDate: date || appt.scheduledAt.split('T')[0],
       relatedEntityId: newId,
-      createdAt: new Date().toISOString()
+      professional: appt.doctorName,
+      createdAt: nowIso
     };
     setHistory((prev) => [newEvent, ...prev]);
 
-    // Sincronizar en segundo plano con Google Calendar si está habilitado
-    if (calendarSyncEnabled) {
+    // Sincronizar en segundo plano con Google Calendar únicamente cuando es TITULAR
+    if (sincronizaTitular) {
       setTimeout(() => {
         syncAppointmentToCalendar(newId, newAppt);
       }, 200);
@@ -3244,6 +3272,51 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       await repo.saveAppointment(ctx, newAppt);
       await repo.saveReminder(ctx, newReminder);
       await repo.saveHistoryEvent(ctx, newEvent);
+    });
+    return newId;
+  };
+
+  const updateAppointment = (id: string, cambios: Partial<MedicalAppointment>) => {
+    const actual = appointmentsRef.current.find((a) => a.id === id);
+    if (!actual) return;
+    const nowIso = new Date().toISOString();
+    const programada = cambios.scheduledAt ?? actual.scheduledAt;
+    let date = cambios.date ?? actual.date ?? '';
+    let time = cambios.time ?? actual.time ?? '';
+    if (cambios.scheduledAt && cambios.scheduledAt.includes('T')) {
+      const [d, t] = cambios.scheduledAt.split('T');
+      date = d;
+      time = t;
+    } else if (cambios.scheduledAt) {
+      date = cambios.scheduledAt;
+    }
+    const sincronizaTitular =
+      calendarSyncEnabled &&
+      esTitularEnCurso() &&
+      (cambios.status ?? actual.status) === 'SCHEDULED';
+
+    const actualizada: MedicalAppointment = {
+      ...actual,
+      ...cambios,
+      id: actual.id,
+      memberId: actual.memberId,
+      scheduledAt: programada,
+      date,
+      time,
+      doctor: cambios.doctorName ?? actual.doctor ?? actual.doctorName,
+      updatedAt: nowIso,
+      syncStatus: 'PENDING_SYNC',
+    };
+    setAppointments((prev) => prev.map((a) => (a.id === id ? actualizada : a)));
+
+    if (sincronizaTitular) {
+      setTimeout(() => {
+        syncAppointmentToCalendar(id, actualizada);
+      }, 200);
+    }
+
+    persistirPorMutacion(async (repo, ctx) => {
+      await repo.saveAppointment(ctx, actualizada);
     });
   };
 
@@ -3314,6 +3387,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       description: chk.results || 'Control programado.',
       eventDate: chk.scheduledDate,
       relatedEntityId: newId,
+      professional: chk.doctorName ?? null,
       createdAt: new Date().toISOString()
     };
     setHistory((prev) => [newEvent, ...prev]);
@@ -3321,6 +3395,239 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     persistirPorMutacion(async (repo, ctx) => {
       await repo.saveCheckup(ctx, newCheckup);
       await repo.saveHistoryEvent(ctx, newEvent);
+    });
+  };
+
+  const updateCheckup = (id: string, cambios: Partial<PeriodicCheckup>) => {
+    const actual = checkupsRef.current.find((c) => c.id === id);
+    if (!actual) return;
+    const nowIso = new Date().toISOString();
+    const actualizado: PeriodicCheckup = {
+      ...actual,
+      ...cambios,
+      id: actual.id,
+      memberId: actual.memberId,
+      updatedAt: nowIso,
+      syncStatus: 'PENDING_SYNC',
+    };
+    setCheckups((prev) => prev.map((c) => (c.id === id ? actualizado : c)));
+    persistirPorMutacion(async (repo, ctx) => {
+      await repo.saveCheckup(ctx, actualizado);
+    });
+  };
+
+  const deleteCheckup = (id: string, memberId: string) => {
+    setCheckups((prev) => prev.filter((c) => c.id !== id));
+    persistirPorMutacion(async (repo, ctx) => {
+      await repo.darDeBajaCheckup(ctx, id, memberId);
+    });
+  };
+
+  const createPendingCheckupFromOrder = (
+    orderId: string,
+    opciones: { targetDate?: string; responsibleEmail?: string | null; notes?: string | null } = {},
+  ): string | null => {
+    const order = medicalOrdersRef.current.find((o) => o.id === orderId);
+    if (!order) return null;
+
+    const nowIso = new Date().toISOString();
+    const newId = `chk-ord-${Date.now()}`;
+    const fechaObjetivo =
+      (opciones.targetDate && /^\d{4}-\d{2}-\d{2}$/.test(opciones.targetDate) ? opciones.targetDate : '') ||
+      (order.authorizationExpiresAt && /^\d{4}-\d{2}-\d{2}$/.test(order.authorizationExpiresAt) ? order.authorizationExpiresAt : '') ||
+      nowIso.slice(0, 10);
+
+    const textoNota = [opciones.notes ?? '', order.specialty ? `Especialidad: ${order.specialty}` : '', order.notes ?? '']
+      .map((t) => t.trim())
+      .filter(Boolean)
+      .join(' · ');
+
+    const newCheckup: PeriodicCheckup = {
+      id: newId,
+      memberId: order.memberId,
+      checkupType: order.title,
+      scheduledDate: fechaObjetivo,
+      results: serializarNotaControl({
+        textoLibre: textoNota || null,
+        ordenId: order.id,
+        soporteDocId: order.documentId ?? null,
+      }),
+      status: 'SCHEDULED',
+      doctorName: order.doctorName ?? null,
+      responsibleEmail: opciones.responsibleEmail ?? null,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      syncStatus: 'PENDING_SYNC',
+    };
+    setCheckups((prev) => [...prev, newCheckup]);
+
+    const updatedOrder: MedicalOrder = {
+      ...order,
+      status: 'APPOINTMENT_PENDING',
+      updatedAt: nowIso,
+      syncStatus: 'PENDING_SYNC',
+    };
+    setMedicalOrders((prev) => prev.map((o) => (o.id === orderId ? updatedOrder : o)));
+
+    persistirPorMutacion(async (repo, ctx) => {
+      await repo.saveCheckup(ctx, newCheckup);
+      await repo.saveMedicalOrder(ctx, updatedOrder);
+    });
+
+    return newId;
+  };
+
+  const registrarResumenAtencion = (entrada: EntradaResumenAtencion) => {
+    const nowIso = new Date().toISOString();
+    const baseMs = Date.now();
+    const memberId = entrada.memberId;
+
+    const medsEntrada = (entrada.medicamentos ?? []).filter((m) => m.name.trim().length > 0);
+    const ctrlsEntrada = (entrada.controlesPorAgendar ?? []).filter((c) => c.checkupType.trim().length > 0);
+
+    const medicamentosResumen = medsEntrada
+      .map((m) => `${m.name.trim()}${m.dose.trim() ? ` (${m.dose.trim()})` : ''}`)
+      .join('; ');
+    const seguimientosResumen = ctrlsEntrada
+      .map((c) => `${c.checkupType.trim()} (${c.scheduledDate})`)
+      .join('; ');
+
+    const historyEvent: MedicalHistoryEvent = {
+      id: `hist-vis-${baseMs}`,
+      memberId,
+      eventType: 'CLINICAL_VISIT',
+      title: entrada.especialidad.trim()
+        ? `Atención · ${entrada.especialidad.trim()}`
+        : 'Resumen de atención médica',
+      description: serializarResumenAtencion({
+        especialidad: entrada.especialidad,
+        institucion: entrada.institucion,
+        cups: entrada.cups,
+        diagnosticoPrincipal: entrada.diagnosticoPrincipal,
+        analisis: entrada.analisis,
+        tratamiento: entrada.tratamiento,
+        medicamentosResumen,
+        seguimientosResumen,
+        soporteDocId: entrada.soporteDocId,
+        citaId: entrada.citaId,
+      }),
+      eventDate: entrada.fecha || nowIso.slice(0, 10),
+      relatedEntityId: entrada.soporteDocId || entrada.citaId || null,
+      professional: entrada.profesional?.trim() || null,
+      createdAt: nowIso,
+    };
+    setHistory((prev) => [historyEvent, ...prev]);
+
+    let updatedAppt: MedicalAppointment | null = null;
+    let updatedReminder: Reminder | null = null;
+    if (entrada.citaId) {
+      const actualAppt = appointmentsRef.current.find((a) => a.id === entrada.citaId);
+      if (actualAppt) {
+        const docs = new Set(actualAppt.documentIds ?? []);
+        if (entrada.soporteDocId) docs.add(entrada.soporteDocId);
+        updatedAppt = {
+          ...actualAppt,
+          status: 'COMPLETED',
+          completedAt: actualAppt.completedAt || nowIso,
+          documentIds: [...docs],
+          updatedAt: nowIso,
+          syncStatus: 'PENDING_SYNC',
+        };
+        setAppointments((prev) => prev.map((a) => (a.id === actualAppt.id ? updatedAppt! : a)));
+
+        const rem = remindersRef.current.find((r) => r.relatedEventId === actualAppt.id && r.status !== 'DONE');
+        if (rem) {
+          updatedReminder = { ...rem, status: 'DONE' };
+          setReminders((prev) => prev.map((r) => (r.id === rem.id ? updatedReminder! : r)));
+        }
+      }
+    }
+
+    let updatedProfile: HealthProfile | null = null;
+    const diag = entrada.diagnosticoPrincipal.trim();
+    if (entrada.agregarDiagnosticoACronicas && diag) {
+      const actualProf = healthProfilesRef.current[memberId] ?? {
+        id: `hp-${baseMs}`,
+        memberId,
+        allergies: [],
+        chronicConditions: [],
+        currentMedications: [],
+        lastUpdated: nowIso,
+      };
+      const yaExiste = actualProf.chronicConditions.some(
+        (c) => c.trim().toLowerCase() === diag.toLowerCase(),
+      );
+      if (!yaExiste) {
+        updatedProfile = {
+          ...actualProf,
+          chronicConditions: [...actualProf.chronicConditions, diag],
+          lastUpdated: nowIso,
+        };
+        setHealthProfiles((prev) => ({ ...prev, [memberId]: updatedProfile! }));
+      }
+    }
+
+    const email = user?.email || 'titular@example.invalid';
+    const uid = user?.googleId || user?.id || 'unknown';
+    const nuevosMeds: MedicationPrescription[] = medsEntrada.map((m, idx) => {
+      const durationDays = m.durationDays && m.durationDays > 0 ? Math.floor(m.durationDays) : 30;
+      const startDate = entrada.fecha || nowIso.slice(0, 10);
+      return {
+        id: `med-${baseMs}-${idx}`,
+        memberId,
+        name: m.name.trim(),
+        dose: m.dose.trim() || 'Según fórmula',
+        quantity: m.quantity && m.quantity > 0 ? Math.floor(m.quantity) : 30,
+        quantityUnit: m.quantityUnit ?? 'units',
+        durationDays,
+        frequencyType: m.frequencyType ?? 'ONCE_DAILY',
+        frequencyIntervalHours: m.frequencyIntervalHours ?? null,
+        instructions: m.instructions?.trim() || null,
+        prescribedBy: entrada.profesional?.trim() || null,
+        documentId: entrada.soporteDocId || null,
+        startDate,
+        endDate: calcularFechaObjetivoControl(startDate, durationDays, 'dias') || startDate,
+        status: 'ACTIVE',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        deletedAt: null,
+        syncStatus: 'PENDING_SYNC',
+        ownerEmail: email,
+        ownerGoogleId: uid,
+        sourceDeviceId: deviceId || null,
+      };
+    });
+    if (nuevosMeds.length > 0) {
+      setMedicationPrescriptions((prev) => [...prev, ...nuevosMeds]);
+    }
+
+    const nuevosControles: PeriodicCheckup[] = ctrlsEntrada.map((c, idx) => ({
+      id: `chk-${baseMs}-${idx}`,
+      memberId,
+      checkupType: c.checkupType.trim(),
+      scheduledDate: c.scheduledDate,
+      results: serializarNotaControl({
+        textoLibre: c.notes,
+        soporteDocId: entrada.soporteDocId,
+      }),
+      status: 'SCHEDULED',
+      doctorName: entrada.profesional?.trim() || null,
+      responsibleEmail: c.responsibleEmail?.trim() || null,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      syncStatus: 'PENDING_SYNC',
+    }));
+    if (nuevosControles.length > 0) {
+      setCheckups((prev) => [...prev, ...nuevosControles]);
+    }
+
+    persistirPorMutacion(async (repo, ctx) => {
+      await repo.saveHistoryEvent(ctx, historyEvent);
+      if (updatedAppt) await repo.saveAppointment(ctx, updatedAppt);
+      if (updatedReminder) await repo.saveReminder(ctx, updatedReminder);
+      if (updatedProfile) await repo.saveHealthProfile(ctx, memberId, updatedProfile);
+      for (const m of nuevosMeds) await repo.saveMedication(ctx, m);
+      for (const chk of nuevosControles) await repo.saveCheckup(ctx, chk);
     });
   };
 
@@ -3562,7 +3869,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             calendarSyncStatus: 'SYNCED',
             calendarSyncedAt: ahoraIso,
             calendarError: null,
-            reminderPolicy: 'popup-1440,popup-180',
+            reminderPolicy: 'popup-1440,popup-120',
             updatedAt: ahoraIso,
           };
           return citaActualizada;
@@ -4409,6 +4716,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const email = user?.email || 'titular@correo.com';
     const uid = user?.googleId || user?.id || 'unknown';
 
+    const ordenOrigen = medicalOrdersRef.current.find((o) => o.id === orderId);
+    const docsHeredados = ordenOrigen?.documentId ? [ordenOrigen.documentId] : [];
+    const sincronizaTitular = calendarSyncEnabled && esTitularEnCurso();
+
     const newAppt: MedicalAppointment = {
       ...apptData,
       id: newId,
@@ -4416,8 +4727,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       doctor: apptData.doctorName,
       date,
       time,
-      documentIds: [],
-      calendarSyncStatus: calendarSyncEnabled ? 'PENDING_CALENDAR_SYNC' : 'LOCAL_ONLY',
+      documentIds: docsHeredados,
+      calendarSyncStatus: sincronizaTitular ? 'PENDING_CALENDAR_SYNC' : 'LOCAL_ONLY',
       syncStatus: 'PENDING_SYNC',
       createdAt: nowIso,
       updatedAt: nowIso,
@@ -4450,6 +4761,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       description: `Agendada desde orden de autorización. Médico: ${apptData.doctorName}.`,
       eventDate: apptData.scheduledAt.split('T')[0],
       relatedEntityId: newId,
+      professional: apptData.doctorName,
       createdAt: nowIso
     };
     setHistory(prev => [newEventAppt, ...prev]);
@@ -4469,7 +4781,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       return o;
     }));
 
-    if (calendarSyncEnabled) {
+    if (sincronizaTitular) {
       setTimeout(() => {
         syncAppointmentToCalendar(newId, newAppt);
       }, 200);
@@ -4846,6 +5158,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       throw new Error('Ya se importó una cita con el mismo asunto, remitente y fecha de correo.');
     }
 
+    const sincronizaTitular = calendarSyncEnabled && esTitularEnCurso();
+
     // 2. Crear Cita Médica Local inmediatamente
     const apptId = `appt-${Date.now()}`;
     const newAppointment: MedicalAppointment = {
@@ -4867,7 +5181,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       sourceMessageId: candidate.gmailMessageId,
       sourceSubject: candidate.subject,
       syncStatus: ('PENDING_SYNC') as any,
-      calendarSyncStatus: 'PENDING_CALENDAR_SYNC' as const,
+      calendarSyncStatus: sincronizaTitular ? ('PENDING_CALENDAR_SYNC' as const) : ('LOCAL_ONLY' as const),
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString()
     };
@@ -4902,14 +5216,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     };
     setHistory(prev => [importHistoryEvent, ...prev]);
 
-    // 3. Sincronizar en segundo plano sin bloquear
-    setTimeout(async () => {
-      try {
-        await syncAppointmentToCalendar(apptId, newAppointment);
-      } catch (calErr) {
-        console.error('Error sincronizando la cita importada a Google Calendar:', calErr);
-      }
-    }, 100);
+    // 3. Sincronizar en segundo plano sin bloquear únicamente si es TITULAR
+    if (sincronizaTitular) {
+      setTimeout(async () => {
+        try {
+          await syncAppointmentToCalendar(apptId, newAppointment);
+        } catch (calErr) {
+          console.error('Error sincronizando la cita importada a Google Calendar:', calErr);
+        }
+      }, 100);
+    }
 
     setTimeout(async () => {
       try {
@@ -6022,8 +6338,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       deleteMemberAvatar,
       saveHealthProfile,
       addAppointment,
+      updateAppointment,
       updateAppointmentStatus,
       addCheckup,
+      updateCheckup,
+      deleteCheckup,
+      createPendingCheckupFromOrder,
+      registrarResumenAtencion,
       addVaccine,
       addExam,
       updateExam,

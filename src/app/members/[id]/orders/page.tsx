@@ -1,12 +1,14 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
+import Link from 'next/link';
 import EstadoError from '@/components/ui/EstadoError';
 import EstadoVacio from '@/components/ui/EstadoVacio';
 import EstadoCarga from '@/components/ui/EstadoCarga';
 import Dialog from '@/components/ui/Dialog';
 import { useRouter, useParams } from 'next/navigation';
 import { useApp } from '@/context/AppContext';
+import { useAviso } from '@/context/Avisos';
 import { 
   Plus, 
   Save, 
@@ -25,6 +27,7 @@ import {
 } from 'lucide-react';
 import { MedicalOrderType, MedicalOrderStatus, MedicalOrder } from '@/domain/models';
 import { documentoTieneContenidoAbrible } from '@/lib/documentosProxy';
+import { parsearNotaControl } from '@/lib/citasUnificadas';
 
 const orderTypeMap: Record<MedicalOrderType, string> = {
   SPECIALIST_APPOINTMENT: 'Cita Especialista',
@@ -45,16 +48,19 @@ export default function MedicalOrdersPage() {
     user, 
     members, 
     medicalOrders, 
+    checkups,
     documents,
     addMedicalOrder, 
     updateMedicalOrder, 
     createAppointmentFromOrder,
+    createPendingCheckupFromOrder,
     uploadDocument,
     abrirDocumento,
     isLoading,
     capacidades,
   } = useApp();
   const puedeEscribir = capacidades.puedeEscribirClinico;
+  const avisar = useAviso();
 
   const [filter, setFilter] = useState<MedicalOrderStatus | 'ALL'>('ALL');
   const [showAddForm, setShowAddForm] = useState(false);
@@ -318,6 +324,18 @@ export default function MedicalOrdersPage() {
         ) : (
           filteredOrders.map((order) => {
             const document = documents.find(d => d.id === order.documentId);
+            const yaEnPorAgendar = checkups.some(
+              (c) =>
+                c.memberId === id &&
+                !c.deletedAt &&
+                c.status !== 'COMPLETED' &&
+                c.status !== 'CANCELLED' &&
+                parsearNotaControl(c.results).ordenId === order.id,
+            );
+            const esOrdenAbierta =
+              order.status === 'PENDING_AUTHORIZATION' ||
+              order.status === 'AUTHORIZED' ||
+              order.status === 'APPOINTMENT_PENDING';
             return (
               <div 
                 key={order.id}
@@ -464,21 +482,50 @@ export default function MedicalOrdersPage() {
                   </div>
                 </div>
 
-                {/* Scheduling Actions */}
-                {puedeEscribir && (order.status === 'AUTHORIZED' || order.status === 'APPOINTMENT_PENDING') && (
-                  <div className="flex justify-end gap-2 mt-1">
-                    <button
-                      onClick={() => {
-                        setApptDoctor(order.doctorName || '');
-                        setApptSpecialty(order.specialty || '');
-                        setApptReason(`Consulta/Procedimiento de orden: ${order.title}`);
-                        setShowScheduleFormId(order.id);
-                      }}
-                      className="px-4 h-10 bg-teal-700 hover:bg-teal-800 active:bg-teal-900 text-white font-extrabold text-sm rounded-xl flex items-center justify-center gap-1.5 shadow-md shadow-teal-600/10 active:translate-y-0.5 transition-all duration-200"
-                    >
-                      <Calendar className="h-4 w-4" />
-                      <span>Agendar Cita Médica</span>
-                    </button>
+                {/* Scheduling & Bridge Actions */}
+                {esOrdenAbierta && (puedeEscribir || yaEnPorAgendar) && (
+                  <div className="flex flex-wrap justify-end gap-2 mt-1">
+                    {yaEnPorAgendar ? (
+                      <Link
+                        href={`/members/${id}/appts?etapa=por-agendar`}
+                        className="px-3.5 h-10 bg-teal-50 hover:bg-teal-100 text-teal-900 border border-teal-300 font-extrabold text-xs rounded-xl flex items-center justify-center gap-1.5 transition-colors"
+                      >
+                        <Calendar className="h-4 w-4" />
+                        <span>Ver en Citas (Por agendar)</span>
+                      </Link>
+                    ) : puedeEscribir ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const creado = createPendingCheckupFromOrder(order.id);
+                          if (!creado) return;
+                          avisar(
+                            order.documentId
+                              ? 'Orden pasada a Citas (Por agendar) reutilizando el soporte adjunto sin duplicarlo en Drive.'
+                              : 'Orden pasada a Citas (Por agendar).',
+                          );
+                        }}
+                        className="px-3.5 h-10 bg-teal-50 hover:bg-teal-100 text-teal-900 border border-teal-300 font-extrabold text-xs rounded-xl flex items-center justify-center gap-1.5 transition-colors"
+                      >
+                        <ClipboardList className="h-4 w-4" />
+                        <span>Pasar a Citas (Por agendar)</span>
+                      </button>
+                    ) : null}
+
+                    {puedeEscribir && (order.status === 'AUTHORIZED' || order.status === 'APPOINTMENT_PENDING') && (
+                      <button
+                        onClick={() => {
+                          setApptDoctor(order.doctorName || '');
+                          setApptSpecialty(order.specialty || '');
+                          setApptReason(`Consulta/Procedimiento de orden: ${order.title}`);
+                          setShowScheduleFormId(order.id);
+                        }}
+                        className="px-4 h-10 bg-teal-700 hover:bg-teal-800 active:bg-teal-900 text-white font-extrabold text-sm rounded-xl flex items-center justify-center gap-1.5 shadow-md shadow-teal-600/10 active:translate-y-0.5 transition-all duration-200"
+                      >
+                        <Calendar className="h-4 w-4" />
+                        <span>Agendar Cita Médica</span>
+                      </button>
+                    )}
                   </div>
                 )}
 

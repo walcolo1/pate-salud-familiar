@@ -1,256 +1,35 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
-import EstadoError from '@/components/ui/EstadoError';
-import EstadoVacio from '@/components/ui/EstadoVacio';
-import EstadoCarga from '@/components/ui/EstadoCarga';
-import Dialog from '@/components/ui/Dialog';
-import { useRouter, useParams } from 'next/navigation';
-import { useApp } from '@/context/AppContext';
-import { 
-  HeartPulse, 
-  Plus, 
-  Clock, 
-  User, 
-  Save, 
-  CheckSquare, 
-  FileText 
-} from 'lucide-react';
+/**
+ * Redirección no destructiva de `/members/[id]/checkups` hacia
+ * `/members/[id]/appts?etapa=por-agendar`.
+ * Conserva intactos todos los registros históricos de `CONTROLES`.
+ */
 
-export default function CheckupsPage() {
+import React, { useEffect } from 'react';
+import Link from 'next/link';
+import { useParams, useRouter } from 'next/navigation';
+import EstadoCarga from '@/components/ui/EstadoCarga';
+
+export default function CheckupsRedirectPage() {
   const router = useRouter();
   const params = useParams();
-  const id = params.id as string;
-  const { user, members, checkups, addCheckup, isLoading, capacidades } = useApp();
-  const puedeEscribir = capacidades.puedeEscribirClinico;
-
-  const [showAddForm, setShowAddForm] = useState(false);
-  
-  // New checkup form state
-  const [checkupType, setCheckupType] = useState('');
-  const [scheduledDate, setScheduledDate] = useState('2026-06-10');
-  const [doctorName, setDoctorName] = useState('');
-  const [results, setResults] = useState('');
-  const [status, setStatus] = useState<'SCHEDULED' | 'COMPLETED'>('SCHEDULED');
+  const id = typeof params.id === 'string' ? params.id : '';
+  const destino = id ? `/members/${encodeURIComponent(id)}/appts?etapa=por-agendar` : '/members';
 
   useEffect(() => {
-    if (!isLoading && !user) {
-      router.replace('/login');
-    }
-  }, [user, isLoading, router]);
-
-  if (isLoading || !user) {
-    return (
-      <EstadoCarga mensaje="Cargando tu expediente…" />
-    );
-  }
-
-  const member = members.find(m => m.id === id);
-
-  if (!member) {
-    return (
-      <EstadoError
-        variante="bloque"
-        titulo="Familiar no encontrado"
-        mensaje="Tu expediente se abrió correctamente, pero no hay ningún familiar con ese identificador. Puede que se haya eliminado, o que el enlace esté mal."
-        accionSecundaria={{ etiqueta: 'Volver a la lista de familiares', href: '/members' }}
-      />
-    );
-  }
-
-  const handleCreate = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!checkupType) return;
-
-    addCheckup({
-      memberId: id,
-      checkupType,
-      scheduledDate,
-      doctorName: doctorName || null,
-      results: results.trim() || null,
-      status,
-      completedDate: status === 'COMPLETED' ? scheduledDate : null
-    });
-
-    // Reset
-    setCheckupType('');
-    setDoctorName('');
-    setResults('');
-    setStatus('SCHEDULED');
-    setShowAddForm(false);
-  };
-
-  const memberCheckups = checkups
-    .filter(c => c.memberId === id)
-    .sort((a, b) => new Date(b.scheduledDate).getTime() - new Date(a.scheduledDate).getTime());
+    router.replace(destino);
+  }, [router, destino]);
 
   return (
-    <div className="flex flex-col gap-6 pb-12">
-      
-      {/* Navigation Header */}
-      {puedeEscribir && (
-        <section className="flex justify-end items-center">
-          <button
-            onClick={() => setShowAddForm(true)}
-            className="flex items-center gap-2 bg-teal-700 hover:bg-teal-800 active:bg-teal-900 text-white font-extrabold text-sm px-4 py-2.5 rounded-xl shadow-md active:translate-y-0.5 transition-all duration-200"
-          >
-            <Plus className="h-4 w-4" />
-            <span>Registrar control</span>
-          </button>
-        </section>
-      )}
-
-      {/* Header Info */}
-      <section className="bg-white p-5 rounded-3xl border border-slate-100 shadow-sm">
-        <h3 className="font-extrabold text-slate-900 text-base leading-tight mb-1">Controles Periódicos de {member.fullName.split(' ')[0]}</h3>
-        <p className="text-sm font-semibold text-slate-600">Controles preventivos, físicos y chequeos de rutina.</p>
-      </section>
-
-      {/* Checkups List */}
-      <section className="flex flex-col gap-3.5">
-        {memberCheckups.length === 0 ? (
-          <EstadoVacio
-            icono={HeartPulse}
-            titulo="Sin controles registrados"
-            descripcion="Agrega chequeos odontológicos, pediátricos o controles generales con el botón de programar."
-            accion={puedeEscribir ? { tipo: 'boton', etiqueta: 'Registrar control', onClick: () => setShowAddForm(true) } : undefined}
-          />
-        ) : (
-          memberCheckups.map((chk) => (
-            <div 
-              key={chk.id}
-              className="bg-white p-5 rounded-3xl border border-slate-100 shadow-sm flex flex-col gap-3"
-            >
-              <div className="flex justify-between items-start">
-                <h4 className="text-sm font-extrabold text-slate-800 leading-tight">{chk.checkupType}</h4>
-                {chk.status === 'COMPLETED' ? (
-                  <span className="text-[10px] font-extrabold bg-emerald-50 text-emerald-700 px-2.5 py-0.5 rounded-full border border-emerald-600/10">Realizado</span>
-                ) : (
-                  <span className="text-[10px] font-extrabold bg-teal-50 text-teal-700 px-2.5 py-0.5 rounded-full border border-teal-600/10">Programado</span>
-                )}
-              </div>
-
-              <hr className="border-slate-50" />
-
-              {/* Time and Doctor */}
-              <div className="flex flex-wrap gap-x-6 gap-y-2 text-xs font-semibold text-slate-500">
-                <div className="flex items-center gap-2">
-                  <Clock className="h-4 w-4 text-teal-700" />
-                  <span>{new Date(chk.scheduledDate).toLocaleDateString('es-CO', { day: 'numeric', month: 'long', year: 'numeric' })}</span>
-                </div>
-                {chk.doctorName && (
-                  <div className="flex items-center gap-2">
-                    <User className="h-4 w-4 text-rose-500" />
-                    <span>Dra/Dr. {chk.doctorName}</span>
-                  </div>
-                )}
-              </div>
-
-              {/* Results */}
-              {chk.results && (
-                <div className="p-3 bg-slate-50 rounded-xl">
-                  <span className="text-xs text-slate-600 font-extrabold block leading-none mb-1 uppercase">Resultados y Hallazgos</span>
-                  <p className="text-sm text-slate-700 font-semibold leading-relaxed">{chk.results}</p>
-                </div>
-              )}
-            </div>
-          ))
-        )}
-      </section>
-
-      {/* Add Checkup Modal */}
-      <Dialog
-        abierto={showAddForm}
-        titulo="Registrar Control de Salud"
-        onCerrar={() => setShowAddForm(false)}
+    <div className="flex flex-col items-center gap-3 pb-12">
+      <EstadoCarga mensaje="Redirigiendo a Citas y controles…" />
+      <Link
+        href={destino}
+        className="text-xs font-extrabold text-teal-800 underline hover:text-teal-900"
       >
-        
-        <form onSubmit={handleCreate} className="flex flex-col gap-4">
-          {/* Type */}
-          <div className="flex flex-col gap-1.5">
-            <label htmlFor="control-tipo-de-chequeo" className="text-[10px] font-extrabold text-slate-700 uppercase">Tipo de Chequeo</label>
-            <input
-              id="control-tipo-de-chequeo"
-              type="text"
-              required
-              value={checkupType}
-              onChange={(e) => setCheckupType(e.target.value)}
-              placeholder="Ej. Limpieza Dental, Control Pediátrico"
-              className="h-11 px-4 bg-white border border-slate-200 focus:border-teal-500 focus:ring-2 focus:ring-teal-500/10 rounded-xl text-xs font-semibold text-slate-900 placeholder:text-slate-400 outline-none transition-colors"
-            />
-          </div>
-
-          {/* Date */}
-          <div className="flex flex-col gap-1.5">
-            <label htmlFor="control-fecha" className="text-[10px] font-extrabold text-slate-700 uppercase">Fecha</label>
-            <input
-              id="control-fecha"
-              type="date"
-              required
-              value={scheduledDate}
-              onChange={(e) => setScheduledDate(e.target.value)}
-              className="h-11 px-4 bg-white border border-slate-200 focus:border-teal-500 focus:ring-2 focus:ring-teal-500/10 rounded-xl text-xs font-semibold text-slate-900 outline-none transition-colors"
-            />
-          </div>
-
-          {/* Doctor */}
-          <div className="flex flex-col gap-1.5">
-            <label htmlFor="control-medico-encargado-opcional" className="text-[10px] font-extrabold text-slate-700 uppercase">Médico encargado (Opcional)</label>
-            <input
-              id="control-medico-encargado-opcional"
-              type="text"
-              value={doctorName}
-              onChange={(e) => setDoctorName(e.target.value)}
-              placeholder="Ej. Dra. Diana Restrepo"
-              className="h-11 px-4 bg-white border border-slate-200 focus:border-teal-500 focus:ring-2 focus:ring-teal-500/10 rounded-xl text-xs font-semibold text-slate-900 placeholder:text-slate-400 outline-none transition-colors"
-            />
-          </div>
-
-          {/* Status */}
-          <div className="flex flex-col gap-1.5">
-            <label htmlFor="control-estado-del-control" className="text-[10px] font-extrabold text-slate-700 uppercase">Estado del Control</label>
-            <select
-              id="control-estado-del-control"
-              value={status}
-              onChange={(e) => setStatus(e.target.value as any)}
-              className="h-11 px-4 bg-white border border-slate-200 focus:border-teal-500 focus:ring-2 focus:ring-teal-500/10 rounded-xl text-xs font-semibold text-slate-900 outline-none transition-colors"
-            >
-              <option value="SCHEDULED">Programado (Planificado)</option>
-              <option value="COMPLETED">Completado (Realizado)</option>
-            </select>
-          </div>
-
-          {/* Results */}
-          <div className="flex flex-col gap-1.5">
-            <label htmlFor="control-resultados-y-recomendaciones" className="text-[10px] font-extrabold text-slate-700 uppercase">Resultados y Recomendaciones</label>
-            <textarea
-              id="control-resultados-y-recomendaciones"
-              value={results}
-              onChange={(e) => setResults(e.target.value)}
-              placeholder="Escribe el reporte médico, indicaciones físicas, peso, talla, estado bucal..."
-              className="h-20 p-3 bg-white border border-slate-200 focus:border-teal-500 focus:ring-2 focus:ring-teal-500/10 rounded-xl text-xs font-semibold text-slate-900 placeholder:text-slate-400 outline-none resize-none transition-colors"
-            />
-          </div>
-
-          {/* Actions */}
-          <div className="flex gap-2.5 mt-2.5">
-            <button
-              type="button"
-              onClick={() => setShowAddForm(false)}
-              className="flex-1 h-11 border border-slate-200 hover:bg-slate-50 font-extrabold text-xs text-slate-500 rounded-xl transition-colors"
-            >
-              Cancelar
-            </button>
-            <button
-              type="submit"
-              className="flex-1 h-11 bg-teal-700 hover:bg-teal-800 active:bg-teal-900 text-white font-extrabold text-xs rounded-xl flex items-center justify-center gap-1.5 shadow-md shadow-teal-600/10 transition-colors"
-            >
-              <Save className="h-4 w-4" />
-              <span>Guardar</span>
-            </button>
-          </div>
-        </form>      </Dialog>
-
+        Ir a Citas y controles
+      </Link>
     </div>
   );
 }

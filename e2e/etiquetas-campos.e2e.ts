@@ -126,7 +126,6 @@ async function primerFamiliar(page: Page): Promise<string> {
 /** Subrutas de la ficha, con el botón que abre su formulario. */
 const SUBRUTAS = [
   { nombre: 'appts', abridor: 'Programar cita' },
-  { nombre: 'checkups', abridor: 'Registrar control' },
   { nombre: 'documents', abridor: 'Subir documento' },
   { nombre: 'exams', abridor: 'Registrar examen' },
   { nombre: 'medications', abridor: 'Registrar Medicamento' },

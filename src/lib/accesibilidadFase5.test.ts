@@ -47,7 +47,7 @@ describe('Fase 5 · Cierre visual de modo LECTOR en vistas secundarias', () => {
       ['src', 'app', 'members', '[id]', 'appts', 'page.tsx'],
       ['src', 'app', 'members', '[id]', 'orders', 'page.tsx'],
       ['src', 'app', 'members', '[id]', 'medications', 'page.tsx'],
-      ['src', 'app', 'members', '[id]', 'checkups', 'page.tsx'],
+      ['src', 'app', 'members', '[id]', 'health', 'page.tsx'],
       ['src', 'app', 'members', '[id]', 'exams', 'page.tsx'],
       ['src', 'app', 'members', '[id]', 'vaccines', 'page.tsx'],
       ['src', 'app', 'members', '[id]', 'edit', 'page.tsx'],

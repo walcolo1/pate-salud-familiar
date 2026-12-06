@@ -329,12 +329,15 @@ describe('Bloque J · esquema v5: la pestaña TAREAS', () => {
 });
 
 describe('esquema v6: las mascotas llegan a la hoja', () => {
-  it('la versión es 6, y la 5 quedó congelada', () => {
-    expect(VERSION_ESQUEMA).toBe(6);
+  it('la versión 5 y la 6 quedaron congeladas', () => {
+    expect(VERSION_ESQUEMA).toBe(7);
     const v5 = JSON.parse(readFileSync(join(process.cwd(), 'scripts', 'esquema-v5.json'), 'utf8'));
     expect(v5.version).toBe(5);
     expect(v5.pestanas.PERFIL_MASCOTA).not.toContain('responsable_id');
     expect(v5.pestanas.TAREAS).toBeDefined();
+    const v6 = JSON.parse(readFileSync(join(process.cwd(), 'scripts', 'esquema-v6.json'), 'utf8'));
+    expect(v6.version).toBe(6);
+    expect(v6.pestanas.CITAS).not.toContain('responsable_email');
   });
 
   it('PERFIL_MASCOTA guarda el familiar a cargo, al final', () => {
@@ -347,7 +350,7 @@ describe('esquema v6: las mascotas llegan a la hoja', () => {
     expect(enc[enc.length - 1]).toBe('profesional');
   });
 
-  it('a una hoja en v5, instalar() solo le añade esas dos columnas', () => {
+  it('a una hoja en v5, instalar() le añade las columnas nuevas sin tocar las anteriores', () => {
     const v5 = JSON.parse(readFileSync(join(process.cwd(), 'scripts', 'esquema-v5.json'), 'utf8'));
     expect(repararEncabezados('PERFIL_MASCOTA', v5.pestanas.PERFIL_MASCOTA)).toMatchObject({
       accion: 'REESCRIBIR',
@@ -357,6 +360,29 @@ describe('esquema v6: las mascotas llegan a la hoja', () => {
       accion: 'REESCRIBIR',
       columnasNuevas: ['profesional'],
     });
-    expect(repararEncabezados('CITAS', v5.pestanas.CITAS)).toEqual({ accion: 'NADA' });
+    expect(repararEncabezados('CITAS', v5.pestanas.CITAS)).toMatchObject({
+      accion: 'REESCRIBIR',
+      columnasNuevas: ['responsable_email'],
+    });
+  });
+});
+
+describe('esquema v7: responsable_email en CITAS y CONTROLES', () => {
+  it('agrega responsable_email al final de CITAS y CONTROLES sin romper v6', () => {
+    const citasEnc = encabezadosDe('CITAS') ?? [];
+    const controlesEnc = encabezadosDe('CONTROLES') ?? [];
+    expect(citasEnc[citasEnc.length - 1]).toBe('responsable_email');
+    expect(controlesEnc[controlesEnc.length - 1]).toBe('responsable_email');
+
+    const v6 = JSON.parse(readFileSync(join(process.cwd(), 'scripts', 'esquema-v6.json'), 'utf8'));
+    expect(repararEncabezados('CITAS', v6.pestanas.CITAS)).toMatchObject({
+      accion: 'REESCRIBIR',
+      columnasNuevas: ['responsable_email'],
+    });
+    expect(repararEncabezados('CONTROLES', v6.pestanas.CONTROLES)).toMatchObject({
+      accion: 'REESCRIBIR',
+      columnasNuevas: ['responsable_email'],
+    });
+    expect(repararEncabezados('PACIENTES', v6.pestanas.PACIENTES)).toEqual({ accion: 'NADA' });
   });
 });

@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import {
   comprobarYRegistrar,
+  ESQUEMA_MINIMO_COMPATIBLE,
   evaluarCompatibilidadDespliegue,
   MENSAJES_REGISTRO,
   VERSIONES_CONTRATO_COMPATIBLES,
@@ -119,14 +120,21 @@ describe('lo que NO se acepta, y se dice por qué', () => {
     expect(a.datos.size).toBe(0);
   });
 
-  it('un despliegue con el esquema viejo tampoco', async () => {
-    // El router coloca los valores por nombre de columna, con SU lista de
-    // columnas. Uno que sirve v3 tiraría en silencio lo que la v4 añadió.
+  it('un despliegue con esquema inferior al mínimo compatible tampoco', async () => {
+    // El router coloca los valores por nombre de columna; por debajo del
+    // esquema mínimo compatible (v6) se exige actualizar antes de registrar.
     const r = await comprobarYRegistrar(URL_BUENA, {
-      fetch: responde({ ok: true, data: { version: VERSION_CONTRATO, esquema: VERSION_ESQUEMA - 1 } }),
+      fetch: responde({ ok: true, data: { version: VERSION_CONTRATO, esquema: ESQUEMA_MINIMO_COMPATIBLE - 1 } }),
       almacen: almacen(),
     });
     expect(r).toMatchObject({ ok: false, motivo: 'DESPLIEGUE_ANTIGUO' });
+  });
+
+  it('acepta esquema v6 con contrato actual sin bloquear y marca requiereActualizacion para v7', () => {
+    expect(evaluarCompatibilidadDespliegue('e8', ESQUEMA_MINIMO_COMPATIBLE)).toEqual({
+      compatible: true,
+      requiereActualizacion: ESQUEMA_MINIMO_COMPATIBLE < VERSION_ESQUEMA,
+    });
   });
 });
 

@@ -40,7 +40,7 @@ import {
   type Mutacion,
 } from './transporteBackend';
 import { DESCRIPTORES, MODELO_DE_COLECCION, SIN_PESTANA } from './descriptores';
-import { aFila, colapsar, filaDeBaja, filaDesdeCeldas, type Descriptor } from './mapeoFilas';
+import { aFila, colapsar, estaDadaDeBaja, filaDeBaja, filaDesdeCeldas, type Descriptor } from './mapeoFilas';
 import { encabezadosDe } from './planInstalacion';
 import { normalizarEmail } from './autenticacion';
 import { ALCANCE_TOTAL, separarPacientes } from './acceso';
@@ -635,12 +635,45 @@ export class RepositorioBackend implements DataRepository {
       status: estadoDeVacuna(vacuna.dateApplied, hoy),
     }));
 
+    // Reconstruye `scheduledAt` (`date` + `time`), `doctor` y estado de Calendar
+    // al leer `CITAS` desde Google Sheets.
+    datos.appointments = datos.appointments.map((cita) => {
+      const fecha = String(cita.date ?? '').trim();
+      const hora = String(cita.time ?? '').trim();
+      const scheduledAt =
+        String(cita.scheduledAt ?? '').trim() ||
+        (fecha && hora ? `${fecha}T${hora}` : fecha);
+      const evId = String(cita.googleCalendarEventId ?? '').trim();
+      return {
+        ...cita,
+        scheduledAt,
+        doctor: cita.doctor ?? cita.doctorName,
+        ...(evId && !cita.calendarSyncStatus ? { calendarSyncStatus: 'SYNCED' as const } : {}),
+      };
+    });
+
     datos.healthProfiles = {};
     const perfiles = DESCRIPTORES.healthProfiles?.[0];
     if (perfiles) {
-      for (const perfil of colapsar(perfiles, filasDe(perfiles.pestana))) {
+      const filasPerfil = filasDe(perfiles.pestana);
+      const selloClinico = new Map<string, string>();
+      const selloGeneral = new Map<string, string>();
+      for (const f of filasPerfil) {
+        if (estaDadaDeBaja(f)) continue;
+        const pid = String(f.paciente_id ?? '').trim();
+        const sello = String(f.actualizado_en || f.creado_en || '').trim();
+        if (!pid || !sello) continue;
+        selloGeneral.set(pid, sello);
+        if (String(f.id ?? '').trim()) selloClinico.set(pid, sello);
+      }
+      for (const perfil of colapsar(perfiles, filasPerfil)) {
         const memberId = String(perfil.memberId ?? '');
-        if (memberId) datos.healthProfiles[memberId] = perfil as unknown as HealthProfile;
+        if (memberId) {
+          datos.healthProfiles[memberId] = {
+            ...(perfil as unknown as HealthProfile),
+            lastUpdated: selloClinico.get(memberId) || selloGeneral.get(memberId) || '',
+          };
+        }
       }
     }
 

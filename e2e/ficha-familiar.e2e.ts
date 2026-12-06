@@ -18,7 +18,6 @@ import { bloquearGoogle, entrarEnModoDemo } from './apoyo';
 const SECCIONES = [
   { segmento: 'health', etiqueta: 'Ficha médica' },
   { segmento: 'appts', etiqueta: 'Citas' },
-  { segmento: 'checkups', etiqueta: 'Controles' },
   { segmento: 'vaccines', etiqueta: 'Vacunas' },
   { segmento: 'exams', etiqueta: 'Exámenes' },
   { segmento: 'documents', etiqueta: 'Documentos' },
@@ -138,7 +137,6 @@ test.describe('C3.3 · ficha del familiar', () => {
       ['exams', 'Registrar examen'],
       ['documents', 'Subir documento'],
       ['orders', 'Nueva orden'],
-      ['checkups', 'Registrar control'],
       ['medications', 'Registrar medicamento'],
     ] as const) {
       await page.goto(`/members/${id}/${segmento}`);

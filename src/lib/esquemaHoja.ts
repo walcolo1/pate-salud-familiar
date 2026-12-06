@@ -182,6 +182,7 @@ export const PESTANAS: readonly DefinicionPestana[] = [
       'documentos_ids',
       'completada_en',
       'politica_recordatorio',
+      'responsable_email',
     ),
   },
   {
@@ -323,6 +324,7 @@ export const PESTANAS: readonly DefinicionPestana[] = [
       ),
       'proxima_fecha',
       'profesional',
+      'responsable_email',
     ),
   },
   {
@@ -464,7 +466,7 @@ export const PESTANAS: readonly DefinicionPestana[] = [
 export const NOMBRES_PESTANAS: readonly string[] = PESTANAS.map((p) => p.nombre);
 
 /** Versión del esquema. Cambiarla obliga a una migración en `instalar()`. */
-export const VERSION_ESQUEMA = 6;
+export const VERSION_ESQUEMA = 7;
 
 export function pestanaPorNombre(nombre: string): DefinicionPestana | null {
   return PESTANAS.find((p) => p.nombre === nombre) ?? null;

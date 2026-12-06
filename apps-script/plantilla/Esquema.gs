@@ -129,7 +129,7 @@ var PESTANAS = [
     {
         nombre: 'CITAS',
         descripcion: 'Citas médicas y veterinarias, con su enlace al evento de Calendar.',
-        encabezados: ampliado(conSincronizacion('id', 'paciente_id', 'titulo', 'especialidad', 'profesional', 'institucion', 'fecha', 'hora', 'estado', 'orden_id', 'evento_calendario_id', 'notas'), 'documentos_ids', 'completada_en', 'politica_recordatorio'),
+        encabezados: ampliado(conSincronizacion('id', 'paciente_id', 'titulo', 'especialidad', 'profesional', 'institucion', 'fecha', 'hora', 'estado', 'orden_id', 'evento_calendario_id', 'notas'), 'documentos_ids', 'completada_en', 'politica_recordatorio', 'responsable_email'),
     },
     {
         nombre: 'VACUNAS',
@@ -169,7 +169,7 @@ var PESTANAS = [
     {
         nombre: 'CONTROLES',
         descripcion: 'Controles de salud periódicos, con su cadencia en meses.',
-        encabezados: ampliado(conSincronizacion('id', 'paciente_id', 'tipo', 'fecha_programada', 'fecha_realizada', 'estado', 'periodicidad_meses', 'notas'), 'proxima_fecha', 'profesional'),
+        encabezados: ampliado(conSincronizacion('id', 'paciente_id', 'tipo', 'fecha_programada', 'fecha_realizada', 'estado', 'periodicidad_meses', 'notas'), 'proxima_fecha', 'profesional', 'responsable_email'),
     },
     {
         nombre: 'PESOS',
@@ -242,7 +242,7 @@ var PESTANAS = [
 /** Los nombres, en el mismo orden en que se crean las pestañas. */
 var NOMBRES_PESTANAS = PESTANAS.map((p) => p.nombre);
 /** Versión del esquema. Cambiarla obliga a una migración en `instalar()`. */
-var VERSION_ESQUEMA = 6;
+var VERSION_ESQUEMA = 7;
 function pestanaPorNombre(nombre) {
     var _a;
     return (_a = PESTANAS.find((p) => p.nombre === nombre)) !== null && _a !== void 0 ? _a : null;

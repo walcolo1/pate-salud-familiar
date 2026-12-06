@@ -85,7 +85,6 @@ const RUTAS: ReadonlyArray<{ nombre: string; url: string; espera?: string }> = [
  */
 const SUBRUTAS = [
   { nombre: 'miembro-appts', segmento: 'appts', abridor: 'Programar cita' },
-  { nombre: 'miembro-checkups', segmento: 'checkups', abridor: 'Registrar control' },
   { nombre: 'miembro-documents', segmento: 'documents', abridor: 'Subir documento' },
   { nombre: 'miembro-exams', segmento: 'exams', abridor: 'Registrar examen' },
   { nombre: 'miembro-medications', segmento: 'medications', abridor: 'Registrar Medicamento' },

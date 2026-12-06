@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import {
   CARPETA_RAIZ,
   CLAVE_ID_HOJA,
+  CLAVE_RECORDATORIOS_D1,
   CLAVE_ULTIMO_RESPALDO,
   DISPARADORES,
   DIAS_RETENCION_TEMPORAL,
@@ -16,6 +17,7 @@ import {
   SUBCARPETAS,
   UMBRAL_ALERTA_MS,
   URL_APP_PATE,
+  actualizarRegistroEnviadosD1,
   archivosTemporalesVencidos,
   carpetasQueFaltan,
   construirRespaldoRestaurable,
@@ -24,12 +26,15 @@ import {
   esNombreRespaldoAutomatico,
   esOrigenPwaValido,
   fechaIsoDia,
+  fechaMananaBogota,
   filasCatalogoVacunas,
   filasDominios,
   htmlConexion,
   nombreArchivoRespaldo,
+  parsearRegistroEnviadosD1,
   pestanasQueFaltan,
   planDeDisparadores,
+  planificarRecordatoriosDiaAntes,
   puedeEnviarCorreoRutinario,
   respaldosExcedentesABorrar,
   urlPwaEfectiva,
@@ -270,11 +275,259 @@ describe('el Instalacion.gs generado', () => {
       'function construirRespaldoRestaurable',
       'function respaldosExcedentesABorrar',
       'function puedeEnviarCorreoRutinario',
+      'function fechaMananaBogota',
+      'function planificarRecordatoriosDiaAntes',
+      'function parsearRegistroEnviadosD1',
+      'function actualizarRegistroEnviadosD1',
     ]) {
       expect(gs, fn).toContain(fn);
     }
     expect(gs).toContain(`var CLAVE_ID_HOJA = '${CLAVE_ID_HOJA}'`);
     expect(gs).toContain(`var CLAVE_ULTIMO_RESPALDO = '${CLAVE_ULTIMO_RESPALDO}'`);
+    expect(gs).toContain(`var CLAVE_RECORDATORIOS_D1 = '${CLAVE_RECORDATORIOS_D1}'`);
+  });
+});
+
+describe('Fase 5 · recordatorios consolidados D-1 cero spam', () => {
+  const encPacientes = encabezadosDe('PACIENTES')!;
+  const encAcceso = encabezadosDe('ACCESO')!;
+  const encCitas = encabezadosDe('CITAS')!;
+  const encControles = encabezadosDe('CONTROLES')!;
+
+  function filaDesdeMapa(enc: readonly string[], valores: Record<string, unknown>): unknown[] {
+    return enc.map((col) => (col in valores ? valores[col] : ''));
+  }
+
+  it('fechaMananaBogota calcula el día siguiente en UTC-5 aunque en UTC ya sea el otro día', () => {
+    // 2026-11-18T02:00:00Z corresponde a 2026-11-17 21:00 en Bogotá -> mañana = 2026-11-18
+    const ms = Date.parse('2026-11-18T02:00:00Z');
+    expect(fechaMananaBogota(ms)).toBe('2026-11-18');
+  });
+
+  it('devuelve cero envíos en días sin citas programadas ni controles pendientes para mañana (cero spam)', () => {
+    const plan = planificarRecordatoriosDiaAntes({
+      fechaObjetivo: '2026-11-19',
+      emailTitular: 'titular@example.invalid',
+      filasAcceso: [encAcceso],
+      filasPacientes: [
+        encPacientes,
+        filaDesdeMapa(encPacientes, { id: 'p1', tipo: 'HUMANO', nombre: 'Ana Ejemplo', activo: true }),
+      ],
+      filasCitas: [
+        encCitas,
+        // Fecha distinta
+        filaDesdeMapa(encCitas, {
+          id: 'c_otra',
+          paciente_id: 'p1',
+          fecha: '2026-11-25',
+          hora: '09:00',
+          estado: 'SCHEDULED',
+          especialidad: 'Pediatría',
+        }),
+        // Completada para mañana
+        filaDesdeMapa(encCitas, {
+          id: 'c_comp',
+          paciente_id: 'p1',
+          fecha: '2026-11-19',
+          hora: '10:00',
+          estado: 'COMPLETED',
+          especialidad: 'Cardiología',
+        }),
+      ],
+      filasControles: [encControles],
+    });
+
+    expect(plan.envios).toEqual([]);
+    expect(plan.omitidosPorDuplicado).toBe(0);
+  });
+
+  it('consolida en 1 correo por destinatario, autoriza responsable_email solo si está ACTIVO, protege privacidad y respeta idempotencia', () => {
+    const filasAcceso = [
+      encAcceso,
+      filaDesdeMapa(encAcceso, { email: 'titular.principal@gmail.com', rol: 'TITULAR', estado: 'ACTIVO' }),
+      filaDesdeMapa(encAcceso, { email: 'cuidador.activo@example.invalid', rol: 'CUIDADOR', estado: 'ACTIVO' }),
+      filaDesdeMapa(encAcceso, { email: 'excuidador@example.invalid', rol: 'CUIDADOR', estado: 'REVOCADO' }),
+      filaDesdeMapa(encAcceso, { email: 'invitado@example.invalid', rol: 'MIEMBRO', estado: 'PENDIENTE' }),
+    ];
+
+    const filasPacientes = [
+      encPacientes,
+      filaDesdeMapa(encPacientes, { id: 'p_ana', tipo: 'HUMANO', nombre: 'Ana Ejemplo', activo: true }),
+      filaDesdeMapa(encPacientes, { id: 'p_pet', tipo: 'MASCOTA', nombre: 'Bimba Mascota', activo: true }),
+      filaDesdeMapa(encPacientes, { id: 'p_baja', tipo: 'HUMANO', nombre: 'Borrado Ejemplo', activo: true, borrado_en: '2026-11-01T10:00:00Z' }),
+    ];
+
+    const filasCitas = [
+      encCitas,
+      // 1. Cita humana mañana con cuidador activo y alias Gmail del titular en responsable (no debe duplicar titular)
+      filaDesdeMapa(encCitas, {
+        id: 'cita_1',
+        paciente_id: 'p_ana',
+        titulo: 'DIAGNOSTICO CONFIDENCIAL RESERVADO',
+        especialidad: 'Cardiología',
+        institucion: 'Centro Médico Norte',
+        fecha: new Date('2026-11-19T05:00:00.000Z'), // 2026-11-19 00:00 Bogotá
+        hora: '08:30',
+        estado: 'SCHEDULED',
+        notas: 'Consultorio: 304 Torre B · Dirección: Calle 100 # 15-20 · Llegar 20 min antes · Nota clínica sensible privada',
+        responsable_email: 'cuidador.activo@example.invalid',
+      }),
+      // 2. Cita humana mañana cuyo responsable tiene alias del titular + otro revocado ignorado
+      filaDesdeMapa(encCitas, {
+        id: 'cita_2',
+        paciente_id: 'p_ana',
+        titulo: 'MOTIVO PRIVADO OCULTO',
+        especialidad: 'Oftalmología',
+        institucion: 'Sede Sur',
+        fecha: '2026-11-19',
+        hora: '14:00',
+        estado: 'SCHEDULED',
+        responsable_email: 'titularprincipal+familia@gmail.com',
+      }),
+      // 3. Cita que luego fue cancelada (última fila gana -> se excluye)
+      filaDesdeMapa(encCitas, {
+        id: 'cita_cancel',
+        paciente_id: 'p_ana',
+        fecha: '2026-11-19',
+        hora: '16:00',
+        estado: 'SCHEDULED',
+        especialidad: 'Dermatología',
+      }),
+      filaDesdeMapa(encCitas, {
+        id: 'cita_cancel',
+        paciente_id: 'p_ana',
+        fecha: '2026-11-19',
+        hora: '16:00',
+        estado: 'CANCELLED',
+        especialidad: 'Dermatología',
+      }),
+      // 4. Cita de mascota mañana (excluida)
+      filaDesdeMapa(encCitas, {
+        id: 'cita_vet',
+        paciente_id: 'p_pet',
+        fecha: '2026-11-19',
+        hora: '11:00',
+        estado: 'SCHEDULED',
+        especialidad: 'Veterinaria',
+      }),
+      // 5. Paciente dado de baja (excluido)
+      filaDesdeMapa(encCitas, {
+        id: 'cita_baja',
+        paciente_id: 'p_baja',
+        fecha: '2026-11-19',
+        hora: '12:00',
+        estado: 'SCHEDULED',
+        especialidad: 'Medicina General',
+      }),
+    ];
+
+    const filasControles = [
+      encControles,
+      // Control humano pendiente para mañana con responsable revocado -> solo va al titular
+      filaDesdeMapa(encControles, {
+        id: 'ctrl_1',
+        paciente_id: 'p_ana',
+        tipo: 'Control Endocrinología',
+        fecha_programada: '2026-11-19',
+        estado: 'SCHEDULED',
+        notas: 'Evaluar resultado clínico reservado [orden:ord-1]',
+        responsable_email: 'excuidador@example.invalid',
+      }),
+      // Control veterinario VET_ mañana -> excluido
+      filaDesdeMapa(encControles, {
+        id: 'ctrl_vet',
+        paciente_id: 'p_pet',
+        tipo: 'VET_DESPARASITACION',
+        fecha_programada: '2026-11-19',
+        estado: 'SCHEDULED',
+      }),
+      // Control dado de baja -> excluido
+      filaDesdeMapa(encControles, {
+        id: 'ctrl_borrado',
+        paciente_id: 'p_ana',
+        tipo: 'Control borrado',
+        fecha_programada: '2026-11-19',
+        estado: 'SCHEDULED',
+        borrado_en: '2026-11-10T10:00:00Z',
+      }),
+    ];
+
+    const plan = planificarRecordatoriosDiaAntes({
+      fechaObjetivo: '2026-11-19',
+      emailTitular: 'titular.principal@gmail.com',
+      filasAcceso,
+      filasPacientes,
+      filasCitas,
+      filasControles,
+      urlPwa: 'https://pate.example.invalid',
+    });
+
+    // Exactamente 2 correos: 1 consolidado para titular y 1 para el cuidador activo
+    expect(plan.envios).toHaveLength(2);
+
+    const envioCuidador = plan.envios.find((e) => e.destinatario === 'cuidador.activo@example.invalid');
+    const envioTitular = plan.envios.find((e) => e.destinatario === 'titularprincipal@gmail.com');
+
+    expect(envioCuidador).toBeDefined();
+    expect(envioCuidador!.items).toHaveLength(1);
+    expect(envioCuidador!.claves).toEqual(['CITA:cita_1|cuidador.activo@example.invalid']);
+
+    expect(envioTitular).toBeDefined();
+    // cita_1 + cita_2 + ctrl_1 consolidados en un único correo
+    expect(envioTitular!.items).toHaveLength(3);
+    expect(envioTitular!.cuerpo).toContain('Cardiología');
+    expect(envioTitular!.cuerpo).toContain('Oftalmología');
+    expect(envioTitular!.cuerpo).toContain('Control Endocrinología');
+    expect(envioTitular!.cuerpo).toContain('Consultorio 304 Torre B');
+    expect(envioTitular!.cuerpo).toContain('Llegar 20 min antes');
+    expect(envioTitular!.cuerpo).toContain('Paciente: Ana');
+
+    // Ley 1581: cero diagnósticos, apellidos, notas clínicas libres, medicamentos ni mascotas
+    const todoElTexto = plan.envios.map((e) => `${e.asunto}\n${e.cuerpo}`).join('\n');
+    expect(todoElTexto).not.toContain('DIAGNOSTICO CONFIDENCIAL RESERVADO');
+    expect(todoElTexto).not.toContain('MOTIVO PRIVADO OCULTO');
+    expect(todoElTexto).not.toContain('Nota clínica sensible privada');
+    expect(todoElTexto).not.toContain('Evaluar resultado clínico reservado');
+    expect(todoElTexto).not.toContain('Ejemplo');
+    expect(todoElTexto).not.toContain('Bimba');
+    expect(todoElTexto).not.toContain('Dermatología');
+    expect(todoElTexto).not.toContain('VET_DESPARASITACION');
+
+    // Idempotencia al re-ejecutar el mismo día + depuración de días pasados
+    const todasLasClaves = plan.envios.flatMap((e) => e.claves);
+    const jsonAyer = JSON.stringify({ '2026-11-18': ['CITA:ayer|x@example.invalid'] });
+    const previosHoy = parsearRegistroEnviadosD1(jsonAyer, '2026-11-19');
+    expect(previosHoy).toEqual([]);
+    const jsonProp = actualizarRegistroEnviadosD1(previosHoy, '2026-11-19', todasLasClaves);
+    // Solo conserva la fecha objetivo actual
+    expect(parsearRegistroEnviadosD1(jsonProp, '2026-11-18')).toEqual([]);
+    const leidas = parsearRegistroEnviadosD1(jsonProp, '2026-11-19');
+    expect(leidas).toEqual(todasLasClaves);
+
+    const reintento = planificarRecordatoriosDiaAntes({
+      fechaObjetivo: '2026-11-19',
+      emailTitular: 'titular.principal@gmail.com',
+      filasAcceso,
+      filasPacientes,
+      filasCitas: [
+        ...filasCitas,
+        filaDesdeMapa(encCitas, {
+          id: 'cita_nueva',
+          paciente_id: 'p_ana',
+          fecha: '2026-11-19',
+          hora: '17:00',
+          estado: 'SCHEDULED',
+          especialidad: 'Nutrición',
+        }),
+      ],
+      filasControles,
+      yaEnviados: leidas,
+    });
+
+    // Solo notifica la cita nueva agregada después; omite las 4 claves previas
+    expect(reintento.omitidosPorDuplicado).toBe(4);
+    expect(reintento.envios).toHaveLength(1);
+    expect(reintento.envios[0].claves).toEqual(['CITA:cita_nueva|titularprincipal@gmail.com']);
   });
 });
 

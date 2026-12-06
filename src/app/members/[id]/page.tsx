@@ -24,7 +24,6 @@ import {
   FileText, 
   Beaker, 
   Clock,
-  HeartPulse,
   ClipboardList,
   Pill
 } from 'lucide-react';
@@ -169,20 +168,12 @@ export default function MemberDetailPage() {
       title: 'Citas Médicas',
       description: nextAppt 
         ? `Prox: ${nextAppt.doctorName} (${new Date(nextAppt.scheduledAt).toLocaleDateString('es-CO', { day: 'numeric', month: 'short' })})` 
-        : 'Ver historial de citas y programar',
+        : 'Citas programadas, controles por agendar e historial',
       href: `/members/${id}/appts`,
       icon: Calendar,
       color: 'bg-teal-50 text-teal-700 border-teal-100/50',
       badge: nextAppt ? 'Programada' : null,
       badgeColor: 'bg-teal-100 text-teal-700'
-    },
-    {
-      title: 'Controles Periódicos',
-      description: 'Chequeos físicos y preventivos de salud',
-      href: `/members/${id}/checkups`,
-      icon: HeartPulse,
-      color: 'bg-orange-50 text-orange-600 border-orange-100/50',
-      badge: null
     },
     {
       title: 'Vacunas',
